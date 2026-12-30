@@ -1,7 +1,7 @@
 name: PeachNet
 on:
   push:
-    branches: [main, feat/transport]
+    branches: [main, 'feat/**']
   pull_request:
   workflow_dispatch:
 

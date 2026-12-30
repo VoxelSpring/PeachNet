@@ -1,5 +1,6 @@
 //! PeachNet sends snapshots, reliable events and paced terrain over one QUIC connection.
 //! See [Session::open] for the two-ended handshake and [simulation] for virtual links.
+#![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 
 #[cfg(feature = "kcp")]
@@ -10,4 +11,5 @@ mod session;
 pub mod simulation;
 
 pub use ordering::{CommandCursor, Outcome};
+pub use quinn;
 pub use session::{MAX_SNAPSHOT_BYTES, Mode, Session, Snapshot};
