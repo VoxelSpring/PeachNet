@@ -25,7 +25,10 @@ pub struct Interest {
 
 impl Interest {
     pub fn contains(self, position: [i64; 3]) -> bool {
-        self.center.into_iter().zip(position).all(|(a, b)| a.abs_diff(b) <= self.radius)
+        self.center
+            .into_iter()
+            .zip(position)
+            .all(|(a, b)| a.abs_diff(b) <= self.radius)
     }
 }
 
@@ -68,12 +71,16 @@ impl Replica {
             return Ok(self.ack);
         }
         if sequence != self.ack + 1 {
-            return Err(DeltaError::Gap { expected: self.ack + 1 });
+            return Err(DeltaError::Gap {
+                expected: self.ack + 1,
+            });
         }
         let mut changes = BTreeMap::new();
         let mut entries = &packet[HEADER..];
         while !entries.is_empty() {
-            let (header, rest) = entries.split_at_checked(ENTRY).ok_or(DeltaError::Malformed)?;
+            let (header, rest) = entries
+                .split_at_checked(ENTRY)
+                .ok_or(DeltaError::Malformed)?;
             let id = u64::from_be_bytes(header[..8].try_into().unwrap());
             let len = u16::from_be_bytes([header[8], header[9]]) as usize;
             let (data, tail) = rest.split_at_checked(len).ok_or(DeltaError::Malformed)?;
@@ -110,13 +117,22 @@ impl Replicator {
         if !(HEADER + ENTRY + 1..=MAX_EVENT_BYTES).contains(&budget) {
             return Err(DeltaError::InvalidBudget);
         }
-        Ok(Self { budget, baseline: Replica::default(), pending: None, next_id: 0 })
+        Ok(Self {
+            budget,
+            baseline: Replica::default(),
+            pending: None,
+            next_id: 0,
+        })
     }
 
     /// Supply all potentially visible entities the observer is allowed to see.
     /// A removed or out-of-interest entity emits a tombstone. Retries return
     /// exactly the frozen bytes, so the receiver can safely repeat its ACK.
-    pub fn prepare(&mut self, world: &BTreeMap<u64, Entity>, view: Interest) -> Result<Option<&[u8]>, DeltaError> {
+    pub fn prepare(
+        &mut self,
+        world: &BTreeMap<u64, Entity>,
+        view: Interest,
+    ) -> Result<Option<&[u8]>, DeltaError> {
         if self.pending.is_some() {
             return Ok(self.pending.as_deref());
         }
@@ -134,20 +150,29 @@ impl Replicator {
             }
         }
         for &id in known.keys() {
-            if world.get(&id).is_none_or(|entity| !view.contains(entity.position)) {
+            if world
+                .get(&id)
+                .is_none_or(|entity| !view.contains(entity.position))
+            {
                 dirty.insert(id);
             }
         }
         if dirty.is_empty() {
             return Ok(None);
         }
-        let sequence = self.baseline.ack.checked_add(1).ok_or(DeltaError::SequenceExhausted)?;
+        let sequence = self
+            .baseline
+            .ack
+            .checked_add(1)
+            .ok_or(DeltaError::SequenceExhausted)?;
         let mut bytes = Vec::with_capacity(self.budget);
         bytes.extend_from_slice(&sequence.to_be_bytes());
         // Resume at the first change that didn't fit, even if lower IDs keep moving.
         let start = self.next_id;
         for &id in dirty.range(start..).chain(dirty.range(..start)) {
-            let data = world.get(&id).filter(|entity| view.contains(entity.position))
+            let data = world
+                .get(&id)
+                .filter(|entity| view.contains(entity.position))
                 .map_or(&[][..], |entity| entity.payload.as_slice());
             if bytes.len() + ENTRY + data.len() > self.budget {
                 self.next_id = id;
@@ -164,11 +189,15 @@ impl Replicator {
 
     /// Only the exact outstanding sequence advances the baseline.
     pub fn acknowledge(&mut self, sequence: u64) -> bool {
-        let Some(packet) = self.pending.as_ref() else { return false };
+        let Some(packet) = self.pending.as_ref() else {
+            return false;
+        };
         if self.baseline.ack.checked_add(1) != Some(sequence) {
             return false;
         }
-        self.baseline.apply(packet).expect("internally encoded delta");
+        self.baseline
+            .apply(packet)
+            .expect("internally encoded delta");
         self.pending = None;
         true
     }

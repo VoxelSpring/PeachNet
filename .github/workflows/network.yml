@@ -65,10 +65,16 @@ jobs:
         run: |
           cargo run --locked --release --example probe --features kcp > probe.json
           cat probe.json
+      - name: Check 16 and 128 players on loopback and virtual links
+        run: |
+          cargo run --locked --release --example arena --features kcp > arena.json
+          cat arena.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: probe-${{ runner.os }}
-          path: probe.json
+          path: |
+            probe.json
+            arena.json
           if-no-files-found: error
           retention-days: 14
 

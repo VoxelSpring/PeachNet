@@ -25,5 +25,9 @@ cpu-time = "1"
 name = "probe"
 required-features = ["kcp"]
 
+[[example]]
+name = "arena"
+required-features = ["kcp"]
+
 [profile.dev]
 debug = 0

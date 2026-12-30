@@ -43,38 +43,47 @@ pub struct LocalRoom {
 impl LocalRoom {
     /// Generate one fresh TLS identity. Requires a Tokio networking runtime.
     pub fn new() -> io::Result<Self> {
-    let identity = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])
-        .map_err(io::Error::other)?;
-    let cert = identity.cert.der().clone();
-    let key = PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der());
-    let client_tls = client_config(cert.as_ref())?;
-    let server_tls =
-        ServerConfig::with_single_cert(vec![cert], key.into()).map_err(io::Error::other)?;
+        let identity = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])
+            .map_err(io::Error::other)?;
+        let cert = identity.cert.der().clone();
+        let key = PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der());
+        let client_tls = client_config(cert.as_ref())?;
+        let server_tls =
+            ServerConfig::with_single_cert(vec![cert], key.into()).map_err(io::Error::other)?;
 
-    let bind = (Ipv4Addr::LOCALHOST, 0).into();
-    let listener = Endpoint::server(server_tls, bind)?;
-    let dialer = Endpoint::client(bind)?;
-    Ok(Self { listener, dialer, client_tls })
+        let bind = (Ipv4Addr::LOCALHOST, 0).into();
+        let listener = Endpoint::server(server_tls, bind)?;
+        let dialer = Endpoint::client(bind)?;
+        Ok(Self {
+            listener,
+            dialer,
+            client_tls,
+        })
     }
 
     /// Pair one client with its accepted connection. Dial serially to avoid
     /// mixing up the order of independent handshakes.
     pub async fn connect(&mut self) -> io::Result<(Connection, Connection)> {
-    let connecting = self.dialer
-        .connect_with(self.client_tls.clone(), self.listener.local_addr()?, "localhost")
-        .map_err(io::Error::other)?;
-    let accept = async {
-        let incoming = self.listener.accept().await.ok_or_else(|| {
-            io::Error::new(io::ErrorKind::NotConnected, "loopback endpoint closed")
-        })?;
-        incoming.await.map_err(io::Error::other)
-    };
-    let dial = async { connecting.await.map_err(io::Error::other) };
-    timeout(Duration::from_secs(10), async {
-        tokio::try_join!(dial, accept)
-    })
-    .await
-    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "QUIC loopback handshake"))?
+        let connecting = self
+            .dialer
+            .connect_with(
+                self.client_tls.clone(),
+                self.listener.local_addr()?,
+                "localhost",
+            )
+            .map_err(io::Error::other)?;
+        let accept = async {
+            let incoming = self.listener.accept().await.ok_or_else(|| {
+                io::Error::new(io::ErrorKind::NotConnected, "loopback endpoint closed")
+            })?;
+            incoming.await.map_err(io::Error::other)
+        };
+        let dial = async { connecting.await.map_err(io::Error::other) };
+        timeout(Duration::from_secs(10), async {
+            tokio::try_join!(dial, accept)
+        })
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "QUIC loopback handshake"))?
     }
 }
 
@@ -83,7 +92,11 @@ impl LocalRoom {
 pub async fn localhost_pair() -> io::Result<LocalPair> {
     let mut room = LocalRoom::new()?;
     let (client, server) = room.connect().await?;
-    Ok(LocalPair { client, server, _room: room })
+    Ok(LocalPair {
+        client,
+        server,
+        _room: room,
+    })
 }
 
 fn validate(len: usize, max: usize, kind: io::ErrorKind) -> io::Result<()> {
