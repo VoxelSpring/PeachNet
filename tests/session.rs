@@ -24,7 +24,10 @@ async fn exercise(mode: Mode) -> io::Result<()> {
             server.send_chunk(&region, 128 * 1024).await
         };
         let ((), state, event, chunk) = tokio::try_join!(
-            send, server.recv_snapshot(), server.recv_event(), client.recv_chunk(),
+            send,
+            server.recv_snapshot(),
+            server.recv_event(),
+            client.recv_chunk(),
         )?;
         assert_eq!(state.tick, 0);
         assert_eq!(state.data, b"position");
@@ -46,13 +49,17 @@ async fn exercise(mode: Mode) -> io::Result<()> {
 
 #[tokio::test]
 async fn quic_mixed_traffic_and_reconnect() -> io::Result<()> {
-    timeout(Duration::from_secs(10), exercise(Mode::Quic)).await.unwrap()
+    timeout(Duration::from_secs(10), exercise(Mode::Quic))
+        .await
+        .unwrap()
 }
 
 #[cfg(feature = "kcp")]
 #[tokio::test]
 async fn kcp_mixed_traffic_and_reconnect() -> io::Result<()> {
-    timeout(Duration::from_secs(10), exercise(Mode::Kcp { conv: 314 })).await.unwrap()
+    timeout(Duration::from_secs(10), exercise(Mode::Kcp { conv: 314 }))
+        .await
+        .unwrap()
 }
 
 #[cfg(feature = "kcp")]

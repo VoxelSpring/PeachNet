@@ -72,15 +72,23 @@ impl Session {
         let hello = mode.hello();
         let exchange = async {
             if conn.max_datagram_size().unwrap_or_default() < 1101 {
-                return Err(io::Error::new(io::ErrorKind::Unsupported, "need 1101-byte QUIC datagrams"));
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "need 1101-byte QUIC datagrams",
+                ));
             }
-            let (_, peer) = tokio::try_join!(quic::send_event(&conn, &hello), quic::recv_event(&conn))?;
+            let (_, peer) =
+                tokio::try_join!(quic::send_event(&conn, &hello), quic::recv_event(&conn))?;
             if peer != hello {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "PeachNet version or mode mismatch"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "PeachNet version or mode mismatch",
+                ));
             }
             Ok(())
         };
-        let result = timeout(Duration::from_secs(5), exchange).await
+        let result = timeout(Duration::from_secs(5), exchange)
+            .await
             .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
         if let Err(err) = result {
             conn.close(1u32.into(), b"PeachNet handshake failed");
@@ -106,7 +114,10 @@ impl Session {
                 let (tx, rx) = mpsc::channel(EVENT_QUEUE);
                 outgoing = Some(tx);
                 drivers.spawn(async move {
-                    if drive_kcp(&peer, state_tx, event_tx, rx, lane).await.is_err() {
+                    if drive_kcp(&peer, state_tx, event_tx, rx, lane)
+                        .await
+                        .is_err()
+                    {
                         peer.close(3u32.into(), b"PeachNet KCP lane error");
                     }
                 });
@@ -131,7 +142,9 @@ impl Session {
         packet.push(STATE);
         packet.extend_from_slice(&tick.to_be_bytes());
         packet.extend_from_slice(data);
-        self.conn.send_datagram(packet.into()).map_err(io::Error::other)
+        self.conn
+            .send_datagram(packet.into())
+            .map_err(io::Error::other)
     }
 
     /// Wait for the newest unseen state. Older and duplicate ticks are discarded.
@@ -156,7 +169,12 @@ impl Session {
 
     /// Cancellation-safe. A single consumer should process the event sequence.
     pub async fn recv_event(&self) -> io::Result<Vec<u8>> {
-        self.events.lock().await.recv().await.ok_or_else(disconnected)
+        self.events
+            .lock()
+            .await
+            .recv()
+            .await
+            .ok_or_else(disconnected)
     }
 
     /// Pace this transfer independently. Share a total budget across callers.
@@ -186,7 +204,10 @@ fn receive_state(tx: &Snapshots, packet: &[u8]) -> io::Result<()> {
         if latest.as_ref().is_some_and(|s| s.tick >= tick) {
             return false;
         }
-        *latest = Some(Snapshot { tick, data: packet[9..].to_vec() });
+        *latest = Some(Snapshot {
+            tick,
+            data: packet[9..].to_vec(),
+        });
         true
     });
     Ok(())
@@ -228,16 +249,11 @@ async fn drive_kcp(
         tokio::select! {
             _ = timer.tick() => {
                 lane.update(start.elapsed().as_millis() as u32)?;
-                while let Some(bytes) = lane.pop_segment() {
-                    let mut packet = Vec::with_capacity(1 + bytes.len());
-                    packet.push(KCP);
-                    packet.extend_from_slice(&bytes);
-                    conn.send_datagram(packet.into()).map_err(io::Error::other)?;
-                }
             }
             event = outgoing.recv(), if lane.pending() < EVENT_QUEUE => {
                 let event = event.ok_or_else(disconnected)?;
                 lane.send(&event)?;
+                lane.flush(start.elapsed().as_millis() as u32)?;
             }
             packet = conn.read_datagram() => {
                 let packet = packet.map_err(io::Error::other)?;
@@ -247,6 +263,12 @@ async fn drive_kcp(
                     _ => return Err(malformed()),
                 }
             }
+        }
+        while let Some(bytes) = lane.pop_segment() {
+            let mut packet = Vec::with_capacity(1 + bytes.len());
+            packet.push(KCP);
+            packet.extend_from_slice(&bytes);
+            conn.send_datagram(packet.into()).map_err(io::Error::other)?;
         }
         // If the game stops reading, leave data in the KCP receive window so the
         // peer has to slow down. Never block snapshot processing on that window.

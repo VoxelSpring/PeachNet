@@ -1,7 +1,10 @@
 #![cfg(feature = "kcp")]
 
+use peach_net::{
+    kcp_lane::KcpLane,
+    simulation::{Link, Profile, Stats},
+};
 use std::io;
-use peach_net::{kcp_lane::KcpLane, simulation::{Link, Profile, Stats}};
 
 fn replay(seed: u64) -> io::Result<(u64, Stats, Stats)> {
     let profile = Profile {
@@ -20,6 +23,7 @@ fn replay(seed: u64) -> io::Result<(u64, Stats, Stats)> {
     for now in 0..15_000u64 {
         if now % 20 == 0 && now < 2400 {
             sender.send(&(now / 20).to_be_bytes())?;
+            sender.flush(now as u32)?;
         }
         while let Some(data) = forward.recv(now) {
             receiver.input(&data)?;

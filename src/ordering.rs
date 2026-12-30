@@ -11,7 +11,9 @@ pub enum Outcome {
     Applied,
     Duplicate,
     /// Request replay beginning at the missing ID, then retry this command.
-    Gap { expected: u64 },
+    Gap {
+        expected: u64,
+    },
 }
 
 impl CommandCursor {
@@ -25,7 +27,11 @@ impl CommandCursor {
 
     /// Only the next contiguous command invokes the callback. Its error leaves
     /// the cursor unchanged. The callback must not leave a partial edit on error.
-    pub fn apply<E>(&mut self, id: u64, commit: impl FnOnce() -> Result<(), E>) -> Result<Outcome, E> {
+    pub fn apply<E>(
+        &mut self,
+        id: u64,
+        commit: impl FnOnce() -> Result<(), E>,
+    ) -> Result<Outcome, E> {
         if id <= self.0 {
             return Ok(Outcome::Duplicate);
         }
@@ -52,6 +58,9 @@ mod tests {
         assert_eq!(cursor.committed(), 0);
         assert_eq!(cursor.apply(1, || Ok::<_, ()>(())), Ok(Outcome::Applied));
         assert_eq!(cursor.apply(1, never), Ok(Outcome::Duplicate));
-        assert_eq!(CommandCursor::resume(u64::MAX).apply(u64::MAX, never), Ok(Outcome::Duplicate));
+        assert_eq!(
+            CommandCursor::resume(u64::MAX).apply(u64::MAX, never),
+            Ok(Outcome::Duplicate)
+        );
     }
 }

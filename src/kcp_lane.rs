@@ -85,10 +85,20 @@ impl KcpLane {
     /// Drive the timers every 10 ms, including while idle. Use monotonic
     /// milliseconds. Drain output after each update. Discard the lane on error.
     pub fn update(&mut self, now_ms: u32) -> io::Result<()> {
+        self.drive(now_ms, false)
+    }
+
+    /// Send a newly queued event now, even between two periodic updates.
+    /// Drain the resulting packets and continue periodic updates for retries.
+    pub fn flush(&mut self, now_ms: u32) -> io::Result<()> {
+        self.drive(now_ms, true)
+    }
+
+    fn drive(&mut self, now_ms: u32, force: bool) -> io::Result<()> {
         self.check_link()?;
         if let Some(last) = self.last_flush {
             let elapsed = now_ms.wrapping_sub(last);
-            if elapsed < INTERVAL_MS {
+            if elapsed < INTERVAL_MS && !force {
                 return Ok(());
             }
             // Keep the dependency's signed timestamp arithmetic in range.
@@ -100,7 +110,10 @@ impl KcpLane {
         }
         self.last_flush = Some(now_ms);
         self.pushes = 0;
-        if let Err(error) = self.kcp.update(self.clock_ms) {
+        let result = self.kcp.update(self.clock_ms).and_then(|()| {
+            if force { self.kcp.flush() } else { Ok(()) }
+        });
+        if let Err(error) = result {
             // A partial flush cannot safely be resumed by the caller.
             self.failed = true;
             return Err(error.into());
@@ -170,6 +183,20 @@ fn validate(mut packet: &[u8], conv: u32) -> io::Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn immediate_flush_does_not_wait_for_timer_or_duplicate() -> io::Result<()> {
+        let mut tx = KcpLane::new(5)?;
+        let mut rx = KcpLane::new(5)?;
+        tx.update(0)?;
+        tx.send(b"fire")?;
+        tx.flush(1)?;
+        rx.input(&tx.pop_segment().unwrap())?;
+        assert_eq!(rx.recv()?.as_deref(), Some(b"fire".as_slice()));
+        tx.flush(1)?;
+        assert!(tx.pop_segment().is_none());
+        Ok(())
+    }
 
     #[test]
     fn recovers_first_loss_and_delivers_duplicate_only_once() -> io::Result<()> {

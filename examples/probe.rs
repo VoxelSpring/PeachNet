@@ -53,7 +53,8 @@ fn distribution(sent: &[Instant], received: &[Option<Instant>]) -> io::Result<Va
 
 async fn send_world(server: &Session, client: &Session) -> io::Result<Instant> {
     let data = payload(0).repeat(CHUNK_BYTES / 16);
-    let (_, received) = tokio::try_join!(server.send_chunk(&data, CHUNK_RATE), client.recv_chunk())?;
+    let (_, received) =
+        tokio::try_join!(server.send_chunk(&data, CHUNK_RATE), client.recv_chunk())?;
     let finished = Instant::now();
     if received != data {
         return Err(io::Error::other("chunk contents changed"));
@@ -63,8 +64,17 @@ async fn send_world(server: &Session, client: &Session) -> io::Result<Instant> {
 
 async fn run(kcp: bool, mixed: bool) -> io::Result<Value> {
     let pair = localhost_pair().await?;
-    let mode = || if kcp { Mode::Kcp { conv: 42 } } else { Mode::Quic };
-    let (client, server) = tokio::try_join!(Session::open(pair.client.clone(), mode()), Session::open(pair.server.clone(), mode()))?;
+    let mode = || {
+        if kcp {
+            Mode::Kcp { conv: 42 }
+        } else {
+            Mode::Quic
+        }
+    };
+    let (client, server) = tokio::try_join!(
+        Session::open(pair.client.clone(), mode()),
+        Session::open(pair.server.clone(), mode())
+    )?;
 
     let client_start = pair.client.stats().udp_tx.bytes;
     let server_start = pair.server.stats().udp_tx.bytes;
