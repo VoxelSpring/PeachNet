@@ -130,12 +130,24 @@ async fn read_frame(mut stream: RecvStream, max: usize) -> io::Result<Vec<u8>> {
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
     let len = u32::from_be_bytes(header) as usize;
     validate(len, max, io::ErrorKind::InvalidData)?;
-    let body = stream
-        .read_to_end(len)
+    // Keep the entire frame on the ordered read path. Switching to unordered
+    // read_to_end after a header can reject a valid retransmitted body as TooLong.
+    let mut body = Vec::with_capacity(len.min(16 * 1024));
+    while body.len() < len {
+        let chunk = stream
+            .read_chunk(len - body.len(), true)
+            .await
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?
+            .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "short frame"))?;
+        body.extend_from_slice(&chunk.bytes);
+    }
+    if stream
+        .read_chunk(1, true)
         .await
-        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-    if body.len() != len {
-        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "short frame"));
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?
+        .is_some()
+    {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "trailing bytes"));
     }
     Ok(body)
 }
@@ -255,6 +267,11 @@ mod tests {
                 .await
                 .is_err()
         );
+        let mut extra = a.open_uni().await.map_err(io::Error::other)?;
+        send_header(&mut extra, 1, 1).await?;
+        extra.write_all(&[1, 2]).await.map_err(io::Error::other)?;
+        extra.finish().map_err(io::Error::other)?;
+        assert_eq!(recv_event(b).await.unwrap_err().kind(), io::ErrorKind::InvalidData);
         for length in [0, 2, MAX_EVENT_BYTES + 1] {
             let mut stream = a.open_uni().await.map_err(io::Error::other)?;
             send_header(&mut stream, length, 1).await?;

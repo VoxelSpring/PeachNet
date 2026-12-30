@@ -33,7 +33,13 @@ fn traffic(bots: &[Bot]) -> (u64, u64) {
     (up, down)
 }
 
-fn explain(error: io::Error, connection: &Connection, session: &Session, tick: u64, side: &str) -> io::Error {
+fn explain(
+    error: io::Error,
+    connection: &Connection,
+    session: &Session,
+    tick: u64,
+    side: &str,
+) -> io::Error {
     let cause = session.driver_error();
     let reason = connection.close_reason();
     io::Error::new(
@@ -114,19 +120,15 @@ async fn run(count: usize, mode: Mode, impaired: bool, window: bool) -> io::Resu
         let step = Instant::now();
         for bot in &mut bots {
             if window {
-                if let Some(inputs) = bot
-                    .downlink
-                    .try_recv_snapshot()
-                    .map_err(|e| explain(e, &bot.server_conn, &bot.downlink, tick, "server snapshot"))?
-                {
+                if let Some(inputs) = bot.downlink.try_recv_snapshot().map_err(|e| {
+                    explain(e, &bot.server_conn, &bot.downlink, tick, "server snapshot")
+                })? {
                     bot.server.receive(&inputs.data);
                 }
             } else {
-                while let Some(data) = bot
-                    .downlink
-                    .try_recv_event()
-                    .map_err(|e| explain(e, &bot.server_conn, &bot.downlink, tick, "server event"))?
-                {
+                while let Some(data) = bot.downlink.try_recv_event().map_err(|e| {
+                    explain(e, &bot.server_conn, &bot.downlink, tick, "server event")
+                })? {
                     bot.server.receive(&data);
                 }
             }

@@ -1,4 +1,8 @@
-use std::{io, sync::{Arc, OnceLock}, time::Duration};
+use std::{
+    io,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use quinn::Connection;
 use tokio::sync::{Mutex, mpsc, watch};

@@ -19,7 +19,11 @@ async fn build(mode: Mode) -> io::Result<()> {
     let mut room = LocalRoom::new()?;
     let (a, peer_a) = join(&mut room, mode).await?;
     let (b, peer_b) = join(&mut room, mode).await?;
-    let initial = Checkpoint { tick: 0, ack: 0, state: 1u32 };
+    let initial = Checkpoint {
+        tick: 0,
+        ack: 0,
+        state: 1u32,
+    };
     let mut alice = Authority::new(initial.clone());
     let mut bob = Authority::new(initial);
     let old = alice.connect();
@@ -33,16 +37,43 @@ async fn build(mode: Mode) -> io::Result<()> {
         if world.contains_key(&9) {
             return Err("occupied");
         }
-        world.insert(9, Entity {position: [3, 0, 1], payload: vec![1]});
+        world.insert(
+            9,
+            Entity {
+                position: [3, 0, 1],
+                payload: vec![1],
+            },
+        );
         Ok(remaining)
     };
-    assert_eq!(alice.step(&old, 1, u64::from_be_bytes(first.try_into().unwrap()), &mut place), Ok(Decision::Command(Outcome::Applied)));
-    assert_eq!(bob.step(&other, 1, u64::from_be_bytes(second.try_into().unwrap()), place), Err("occupied"));
+    assert_eq!(
+        alice.step(
+            &old,
+            1,
+            u64::from_be_bytes(first.try_into().unwrap()),
+            &mut place
+        ),
+        Ok(Decision::Command(Outcome::Applied))
+    );
+    assert_eq!(
+        bob.step(
+            &other,
+            1,
+            u64::from_be_bytes(second.try_into().unwrap()),
+            place
+        ),
+        Err("occupied")
+    );
     assert_eq!(bob.checkpoint().ack, 0);
-    let view = Interest { center: [0; 3], radius: 4 };
+    let view = Interest {
+        center: [0; 3],
+        radius: 4,
+    };
     let mut sender = Replicator::new(128).unwrap();
     let mut replica = Replica::default();
-    peer_a.send_event(sender.prepare(&world, view).unwrap().unwrap()).await?;
+    peer_a
+        .send_event(sender.prepare(&world, view).unwrap().unwrap())
+        .await?;
     assert_eq!(replica.apply(&a.recv_event().await?), Ok(1));
     drop((peer_a, a));
 
@@ -51,10 +82,19 @@ async fn build(mode: Mode) -> io::Result<()> {
     assert!(!alice.disconnect(&old));
     again.send_event(&request).await?;
     let retry = u64::from_be_bytes(replacement.recv_event().await?.try_into().unwrap());
-    assert_eq!(alice.step(&lease, 2, retry, |_| -> Result<_, ()> { panic!("repeated charge") }), Ok(Decision::Command(Outcome::Duplicate)));
-    replacement.send_event(&alice.checkpoint().ack.to_be_bytes()).await?;
+    assert_eq!(
+        alice.step(&lease, 2, retry, |_| -> Result<_, ()> {
+            panic!("repeated charge")
+        }),
+        Ok(Decision::Command(Outcome::Duplicate))
+    );
+    replacement
+        .send_event(&alice.checkpoint().ack.to_be_bytes())
+        .await?;
     assert_eq!(again.recv_event().await?, request);
-    replacement.send_event(sender.prepare(&world, view).unwrap().unwrap()).await?;
+    replacement
+        .send_event(sender.prepare(&world, view).unwrap().unwrap())
+        .await?;
     let ack = replica.apply(&again.recv_event().await?).unwrap();
     again.send_event(&ack.to_be_bytes()).await?;
     let received = replacement.recv_event().await?;
@@ -69,11 +109,15 @@ async fn build(mode: Mode) -> io::Result<()> {
 
 #[tokio::test]
 async fn quic_contended_build_and_resume() -> io::Result<()> {
-    timeout(Duration::from_secs(10), build(Mode::Quic)).await.unwrap()
+    timeout(Duration::from_secs(10), build(Mode::Quic))
+        .await
+        .unwrap()
 }
 
 #[cfg(feature = "kcp")]
 #[tokio::test]
 async fn kcp_contended_build_and_resume() -> io::Result<()> {
-    timeout(Duration::from_secs(10), build(Mode::Kcp { conv: 11 })).await.unwrap()
+    timeout(Duration::from_secs(10), build(Mode::Kcp { conv: 11 }))
+        .await
+        .unwrap()
 }
