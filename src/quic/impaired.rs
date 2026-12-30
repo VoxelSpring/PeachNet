@@ -1,10 +1,19 @@
 //! Controlled loopback only. Every path has its own IPv4 socket and two
 //! fixed peers. Only encrypted QUIC packets between those endpoints pass.
 
-use std::{io, net::{Ipv4Addr, SocketAddr}, time::Duration};
+use std::{
+    io,
+    net::{Ipv4Addr, SocketAddr},
+    time::Duration,
+};
 
 use quinn::Connection;
-use tokio::{net::UdpSocket, sync::oneshot, task::JoinHandle, time::{Instant, sleep_until}};
+use tokio::{
+    net::UdpSocket,
+    sync::oneshot,
+    task::JoinHandle,
+    time::{Instant, sleep_until},
+};
 
 use super::LocalRoom;
 use crate::simulation::{Link, Profile, Stats};
@@ -37,15 +46,26 @@ impl ImpairedLink {
 impl LocalRoom {
     /// Connect via a dedicated local socket. A seed fixes the impairment draws,
     /// though real QUIC packet boundaries and OS scheduling can vary per run.
-    pub async fn connect_impaired(&mut self, seed: u64, profile: Profile) -> io::Result<(Connection, Connection, ImpairedLink)> {
-        let links = [Link::new(seed, profile)?, Link::new(seed.wrapping_add(1), profile)?];
+    pub async fn connect_impaired(
+        &mut self,
+        seed: u64,
+        profile: Profile,
+    ) -> io::Result<(Connection, Connection, ImpairedLink)> {
+        let links = [
+            Link::new(seed, profile)?,
+            Link::new(seed.wrapping_add(1), profile)?,
+        ];
         let peers = [self.dialer.local_addr()?, self.listener.local_addr()?];
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let address = socket.local_addr()?;
         let (enable, start) = oneshot::channel();
         let (stop, end) = oneshot::channel();
         let task = tokio::spawn(forward(socket, peers, links, start, end));
-        let path = ImpairedLink { enable: Some(enable), stop, task };
+        let path = ImpairedLink {
+            enable: Some(enable),
+            stop,
+            task,
+        };
         let (client, server) = self.connect_to(address).await?;
         Ok((client, server, path))
     }

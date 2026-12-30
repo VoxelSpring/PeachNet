@@ -9,7 +9,12 @@
 mod impaired;
 pub use impaired::ImpairedLink;
 
-use std::{io, net::{Ipv4Addr, SocketAddr}, sync::Arc, time::Duration};
+use std::{
+    io,
+    net::{Ipv4Addr, SocketAddr},
+    sync::Arc,
+    time::Duration,
+};
 
 use quinn::rustls::{RootCertStore, pki_types::PrivatePkcs8KeyDer};
 use quinn::{ClientConfig, Connection, Endpoint, RecvStream, SendStream, ServerConfig};

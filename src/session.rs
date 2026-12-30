@@ -103,8 +103,8 @@ impl Session {
         match mode {
             Mode::Quic => {
                 drivers.spawn(async move {
-                    if drive_quic(&peer, state_tx, event_tx).await.is_err() {
-                        peer.close(2u32.into(), b"PeachNet stream or datagram error");
+                    if let Err(error) = drive_quic(&peer, state_tx, event_tx).await {
+                        close_driver(&peer, 2, &error);
                     }
                 });
             }
@@ -114,11 +114,8 @@ impl Session {
                 let (tx, rx) = mpsc::channel(EVENT_QUEUE);
                 outgoing = Some(tx);
                 drivers.spawn(async move {
-                    if drive_kcp(&peer, state_tx, event_tx, rx, lane)
-                        .await
-                        .is_err()
-                    {
-                        peer.close(3u32.into(), b"PeachNet KCP lane error");
+                    if let Err(error) = drive_kcp(&peer, state_tx, event_tx, rx, lane).await {
+                        close_driver(&peer, 3, &error);
                     }
                 });
             }
@@ -219,6 +216,12 @@ impl Drop for Session {
         self.drivers.abort_all();
         self.conn.close(0u32.into(), b"session closed");
     }
+}
+
+fn close_driver(peer: &Connection, code: u32, error: &io::Error) {
+    // Never send local error details to a remote endpoint.
+    let reason = format!("PeachNet driver {code}: {:?}", error.kind());
+    peer.close(code.into(), reason.as_bytes());
 }
 
 fn receive_state(tx: &Snapshots, packet: &[u8]) -> io::Result<()> {

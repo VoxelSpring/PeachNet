@@ -76,6 +76,7 @@ pub fn run(count: usize, rtt_ms: u32, loss: u16) -> io::Result<Value> {
     }
     assert!(dropped > 0 && duplicated > 0);
     Ok(json!({
+        "inputs": "pending_window",
         "network": "virtual_datagrams", "players": count, "connections": 0,
         "seed": SEED, "base_rtt_ms": rtt_ms, "loss_per_mille": loss,
         "jitter_ms_per_direction": profile.jitter_ms, "duplicate_per_mille": profile.duplicate_per_mille,
