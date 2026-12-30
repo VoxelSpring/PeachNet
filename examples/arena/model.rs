@@ -11,7 +11,11 @@ use serde_json::{Value, json};
 pub const HZ: u64 = 60;
 pub const INPUTS: u64 = 120;
 const BLOCKED: u64 = 30;
-const START: Checkpoint<i32> = Checkpoint { tick: 0, ack: 0, state: 0 };
+const START: Checkpoint<i32> = Checkpoint {
+    tick: 0,
+    ack: 0,
+    state: 0,
+};
 
 fn movement(player: usize, id: u64) -> u8 {
     ((player as u64 + id) % 3 + 1) as u8
@@ -36,9 +40,13 @@ pub struct Client {
 impl Client {
     pub fn new(player: usize) -> Self {
         Self {
-            player, motion: Prediction::new(START, INPUTS as usize, simulate),
-            sent: Vec::new(), ack_us: Vec::new(), replayed: 0,
-            corrected_us: None, correction: 0,
+            player,
+            motion: Prediction::new(START, INPUTS as usize, simulate),
+            sent: Vec::new(),
+            ack_us: Vec::new(),
+            replayed: 0,
+            corrected_us: None,
+            correction: 0,
         }
     }
 
@@ -98,7 +106,12 @@ impl Server {
     pub fn new() -> Self {
         let mut slot = Authority::new(START);
         let lease = slot.connect();
-        Self { slot, lease, waiting: BTreeMap::new(), divergence: None }
+        Self {
+            slot,
+            lease,
+            waiting: BTreeMap::new(),
+            divergence: None,
+        }
     }
 
     pub fn receive(&mut self, packet: &[u8]) {
@@ -151,18 +164,29 @@ pub fn verify<'a>(pairs: impl Iterator<Item = (&'a Client, &'a Server)>) -> Valu
     let mut first = u64::MAX;
     let mut replayed = 0;
     for (client, server) in pairs {
-        let final_state: i32 = (1..=INPUTS).filter(|&id| id != BLOCKED)
-            .map(|id| i32::from(movement(client.player, id))).sum();
+        let final_state: i32 = (1..=INPUTS)
+            .filter(|&id| id != BLOCKED)
+            .map(|id| i32::from(movement(client.player, id)))
+            .sum();
         assert!(client.done() && client.motion.pending().len() == 0);
         assert_eq!(server.slot.checkpoint().ack, INPUTS);
         assert_eq!(server.slot.checkpoint().state, final_state);
         assert_eq!(*client.motion.state(), final_state);
         assert_eq!(client.motion.confirmed().state, final_state);
         assert_eq!(client.ack_us.len(), INPUTS as usize);
-        assert_eq!(client.correction, u32::from(movement(client.player, BLOCKED)));
+        assert_eq!(
+            client.correction,
+            u32::from(movement(client.player, BLOCKED))
+        );
         let (tick, divergent_us) = server.divergence.unwrap();
         first = first.min(tick);
-        recovery.push(client.corrected_us.unwrap().checked_sub(divergent_us).unwrap());
+        recovery.push(
+            client
+                .corrected_us
+                .unwrap()
+                .checked_sub(divergent_us)
+                .unwrap(),
+        );
         distances.push(u64::from(client.correction));
         delays.extend_from_slice(&client.ack_us);
         replayed += client.replayed;

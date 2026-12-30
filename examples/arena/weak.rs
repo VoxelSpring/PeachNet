@@ -29,8 +29,10 @@ pub fn run(count: usize, rtt_ms: u32, loss: u16) -> io::Result<Value> {
     for id in 0..count {
         let seed = SEED + id as u64 * 2;
         bots.push(Bot {
-            client: Client::new(id), server: Server::new(),
-            up: Link::new(seed, profile)?, down: Link::new(seed + 1, profile)?,
+            client: Client::new(id),
+            server: Server::new(),
+            up: Link::new(seed, profile)?,
+            down: Link::new(seed + 1, profile)?,
         });
     }
     let cpu = ProcessTime::try_now()?;
@@ -53,7 +55,9 @@ pub fn run(count: usize, rtt_ms: u32, loss: u16) -> io::Result<Value> {
             bot.down.send(now, state);
         }
         last_tick = tick;
-        if bots.iter().all(|bot| bot.client.done()) { break; }
+        if bots.iter().all(|bot| bot.client.done()) {
+            break;
+        }
     }
     let cpu_us = cpu.try_elapsed()?.as_micros() as u64;
     let mut dropped = 0;

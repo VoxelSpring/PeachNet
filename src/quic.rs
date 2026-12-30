@@ -6,7 +6,10 @@
 //! A cancelled write may finish with a partial frame, so readers check all
 //! three parts. Different streams have no shared delivery order.
 
-use std::{io, net::Ipv4Addr, sync::Arc, time::Duration};
+mod impaired;
+pub use impaired::ImpairedLink;
+
+use std::{io, net::{Ipv4Addr, SocketAddr}, sync::Arc, time::Duration};
 
 use quinn::rustls::{RootCertStore, pki_types::PrivatePkcs8KeyDer};
 use quinn::{ClientConfig, Connection, Endpoint, RecvStream, SendStream, ServerConfig};
@@ -64,13 +67,13 @@ impl LocalRoom {
     /// Pair one client with its accepted connection. Dial serially to avoid
     /// mixing up the order of independent handshakes.
     pub async fn connect(&mut self) -> io::Result<(Connection, Connection)> {
+        self.connect_to(self.listener.local_addr()?).await
+    }
+
+    async fn connect_to(&mut self, address: SocketAddr) -> io::Result<(Connection, Connection)> {
         let connecting = self
             .dialer
-            .connect_with(
-                self.client_tls.clone(),
-                self.listener.local_addr()?,
-                "localhost",
-            )
+            .connect_with(self.client_tls.clone(), address, "localhost")
             .map_err(io::Error::other)?;
         let accept = async {
             let incoming = self.listener.accept().await.ok_or_else(|| {

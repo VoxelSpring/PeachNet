@@ -8,7 +8,7 @@ mod weak;
 use std::{env, io, time::Duration};
 
 use cpu_time::ProcessTime;
-use peach_net::{Mode, Session, quic::LocalRoom, quinn::Connection};
+use peach_net::{Mode, Session, quic::LocalRoom, quinn::Connection, simulation::Profile};
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep_until, timeout};
 
@@ -33,19 +33,40 @@ fn traffic(bots: &[Bot]) -> (u64, u64) {
     (up, down)
 }
 
-async fn run(count: usize, mode: Mode) -> io::Result<Value> {
+async fn run(count: usize, mode: Mode, impaired: bool) -> io::Result<Value> {
+    const SEED: u64 = 20261230;
+    let profile = Profile {
+        latency_ms: 50,
+        jitter_ms: 10,
+        loss_per_mille: 50,
+        ..Profile::default()
+    };
+    let mut paths = Vec::new();
     let mut room = LocalRoom::new()?;
     let mut bots = Vec::with_capacity(count);
     for player in 0..count {
-        let (client_conn, server_conn) = room.connect().await?;
+        let (client_conn, server_conn) = if impaired {
+            let (client, server, path) = room.connect_impaired(SEED + player as u64 * 2, profile).await?;
+            paths.push(path);
+            (client, server)
+        } else {
+            room.connect().await?
+        };
         let (uplink, downlink) = tokio::try_join!(
             Session::open(client_conn.clone(), mode),
             Session::open(server_conn.clone(), mode)
         )?;
         bots.push(Bot {
-            client: Client::new(player), server: Server::new(),
-            uplink, downlink, client_conn, server_conn,
+            client: Client::new(player),
+            server: Server::new(),
+            uplink,
+            downlink,
+            client_conn,
+            server_conn,
         });
+    }
+    for path in &mut paths {
+        path.enable()?;
     }
     let mut step_us = Vec::new();
     let mut late_us = Vec::new();
@@ -76,13 +97,31 @@ async fn run(count: usize, mode: Mode) -> io::Result<Value> {
             bot.downlink.send_snapshot(tick, &state)?;
         }
         step_us.push(step.elapsed().as_micros() as u64);
-        if bots.iter().all(|bot| bot.client.done()) { break; }
+        if bots.iter().all(|bot| bot.client.done()) {
+            break;
+        }
     }
     let elapsed = now_us();
     let cpu_us = cpu.try_elapsed()?.as_micros() as u64;
     let (up, down) = traffic(&bots);
+    let mut sent = 0;
+    let mut dropped = 0;
+    for path in paths {
+        for stats in path.finish().await? {
+            sent += stats.sent;
+            dropped += stats.dropped;
+            assert_eq!(stats.queue_dropped, 0);
+        }
+    }
+    assert!(!impaired || dropped > 0);
     Ok(json!({
-        "network": "ipv4_loopback", "players": count, "connections": bots.len(),
+        "network": if impaired { "impaired_loopback" } else { "ipv4_loopback" },
+        "impairment": impaired.then(|| json!({
+            "seed": SEED, "base_rtt_ms": 2 * profile.latency_ms,
+            "jitter_ms_per_direction": profile.jitter_ms, "loss_per_mille": profile.loss_per_mille,
+            "packets": sent, "dropped": dropped,
+        })),
+        "players": count, "connections": bots.len(),
         "mode": if mode == Mode::Quic { "quic" } else { "kcp_over_quic" },
         "ticks": step_us.len(), "server_step_us": distribution(step_us),
         "tick_lateness_us": distribution(late_us), "elapsed_us": elapsed, "process_cpu_us": cpu_us,
@@ -96,9 +135,13 @@ async fn main() -> io::Result<()> {
     let mut runs = Vec::new();
     for players in [16, 128] {
         for mode in [Mode::Quic, Mode::Kcp { conv: 42 }] {
-            let result = timeout(Duration::from_secs(40), run(players, mode)).await
+            for impaired in [false, true] {
+                if impaired && players > 16 { continue; }
+            let result = timeout(Duration::from_secs(40), run(players, mode, impaired))
+                .await
                 .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "arena timed out"))??;
             runs.push(result);
+            }
         }
         for (rtt, loss) in [(80, 20), (100, 50), (150, 50)] {
             runs.push(weak::run(players, rtt, loss)?);
