@@ -1,4 +1,4 @@
-use std::{io, time::Duration};
+use std::{io, sync::{Arc, OnceLock}, time::Duration};
 
 use quinn::Connection;
 use tokio::sync::{Mutex, mpsc, watch};
@@ -54,6 +54,7 @@ pub struct Session {
     #[cfg(feature = "kcp")]
     outgoing: Option<Events>,
     drivers: JoinSet<()>,
+    failure: Arc<OnceLock<io::Error>>,
 }
 
 fn malformed() -> io::Error {
@@ -98,13 +99,16 @@ impl Session {
         let (event_tx, event_rx) = mpsc::channel(EVENT_QUEUE);
         let mut drivers = JoinSet::new();
         let peer = conn.clone();
+        let failure = Arc::new(OnceLock::new());
+        let reason = Arc::clone(&failure);
         #[cfg(feature = "kcp")]
         let mut outgoing = None;
         match mode {
             Mode::Quic => {
                 drivers.spawn(async move {
                     if let Err(error) = drive_quic(&peer, state_tx, event_tx).await {
-                        close_driver(&peer, 2, &error);
+                        let _ = reason.set(error);
+                        peer.close(2u32.into(), b"PeachNet stream or datagram error");
                     }
                 });
             }
@@ -115,7 +119,8 @@ impl Session {
                 outgoing = Some(tx);
                 drivers.spawn(async move {
                     if let Err(error) = drive_kcp(&peer, state_tx, event_tx, rx, lane).await {
-                        close_driver(&peer, 3, &error);
+                        let _ = reason.set(error);
+                        peer.close(3u32.into(), b"PeachNet KCP lane error");
                     }
                 });
             }
@@ -127,7 +132,13 @@ impl Session {
             #[cfg(feature = "kcp")]
             outgoing,
             drivers,
+            failure,
         })
+    }
+
+    /// Local cause of a stopped receive driver. Never forwarded to the peer.
+    pub fn driver_error(&self) -> Option<&io::Error> {
+        self.failure.get()
     }
 
     /// Best effort. A newer datagram can replace an older queued datagram.
@@ -216,12 +227,6 @@ impl Drop for Session {
         self.drivers.abort_all();
         self.conn.close(0u32.into(), b"session closed");
     }
-}
-
-fn close_driver(peer: &Connection, code: u32, error: &io::Error) {
-    // Never send local error details to a remote endpoint.
-    let reason = format!("PeachNet driver {code}: {:?}", error.kind());
-    peer.close(code.into(), reason.as_bytes());
 }
 
 fn receive_state(tx: &Snapshots, packet: &[u8]) -> io::Result<()> {

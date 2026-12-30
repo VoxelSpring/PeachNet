@@ -33,9 +33,16 @@ fn traffic(bots: &[Bot]) -> (u64, u64) {
     (up, down)
 }
 
-fn explain(error: io::Error, connection: &Connection, tick: u64, side: &str) -> io::Error {
+fn explain(error: io::Error, connection: &Connection, session: &Session, tick: u64, side: &str) -> io::Error {
+    let cause = session.driver_error();
     let reason = connection.close_reason();
-    io::Error::new(error.kind(), format!("tick {tick}, {side}, peer {}: {error}; close reason {reason:?}", connection.remote_address()))
+    io::Error::new(
+        error.kind(),
+        format!(
+            "tick {tick}, {side}, peer {}: {error}; close reason {reason:?}, driver {cause:?}",
+            connection.remote_address()
+        ),
+    )
 }
 
 async fn run(count: usize, mode: Mode, impaired: bool, window: bool) -> io::Result<Value> {
@@ -87,7 +94,11 @@ async fn run(count: usize, mode: Mode, impaired: bool, window: bool) -> io::Resu
         sleep_until(due).await;
         late_us.push(Instant::now().saturating_duration_since(due).as_micros() as u64);
         for bot in &mut bots {
-            if let Some(frame) = bot.uplink.try_recv_snapshot().map_err(|e| explain(e, &bot.client_conn, tick, "client snapshot"))? {
+            if let Some(frame) = bot
+                .uplink
+                .try_recv_snapshot()
+                .map_err(|e| explain(e, &bot.client_conn, &bot.uplink, tick, "client snapshot"))?
+            {
                 bot.client.receive(frame.tick, &frame.data, now_us());
             }
             if let Some(data) = bot.client.produce(tick, now_us(), window) {
@@ -103,11 +114,19 @@ async fn run(count: usize, mode: Mode, impaired: bool, window: bool) -> io::Resu
         let step = Instant::now();
         for bot in &mut bots {
             if window {
-                if let Some(inputs) = bot.downlink.try_recv_snapshot().map_err(|e| explain(e, &bot.server_conn, tick, "server snapshot"))? {
+                if let Some(inputs) = bot
+                    .downlink
+                    .try_recv_snapshot()
+                    .map_err(|e| explain(e, &bot.server_conn, &bot.downlink, tick, "server snapshot"))?
+                {
                     bot.server.receive(&inputs.data);
                 }
             } else {
-                while let Some(data) = bot.downlink.try_recv_event().map_err(|e| explain(e, &bot.server_conn, tick, "server event"))? {
+                while let Some(data) = bot
+                    .downlink
+                    .try_recv_event()
+                    .map_err(|e| explain(e, &bot.server_conn, &bot.downlink, tick, "server event"))?
+                {
                     bot.server.receive(&data);
                 }
             }
@@ -154,14 +173,21 @@ async fn run(count: usize, mode: Mode, impaired: bool, window: bool) -> io::Resu
 async fn main() -> io::Result<()> {
     let mut runs = Vec::new();
     for players in [16, 128] {
-        for (mode, window) in [(Mode::Quic, false), (Mode::Kcp { conv: 42 }, false), (Mode::Quic, true)] {
+        for (mode, window) in [
+            (Mode::Quic, false),
+            (Mode::Kcp { conv: 42 }, false),
+            (Mode::Quic, true),
+        ] {
             for impaired in [false, true] {
                 if impaired && players > 16 {
                     continue;
                 }
-                let result = timeout(Duration::from_secs(40), run(players, mode, impaired, window))
-                    .await
-                    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "arena timed out"))??;
+                let result = timeout(
+                    Duration::from_secs(40),
+                    run(players, mode, impaired, window),
+                )
+                .await
+                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "arena timed out"))??;
                 runs.push(result);
             }
         }
