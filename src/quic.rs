@@ -271,7 +271,10 @@ mod tests {
         send_header(&mut extra, 1, 1).await?;
         extra.write_all(&[1, 2]).await.map_err(io::Error::other)?;
         extra.finish().map_err(io::Error::other)?;
-        assert_eq!(recv_event(b).await.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            recv_event(b).await.unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
         for length in [0, 2, MAX_EVENT_BYTES + 1] {
             let mut stream = a.open_uni().await.map_err(io::Error::other)?;
             send_header(&mut stream, length, 1).await?;

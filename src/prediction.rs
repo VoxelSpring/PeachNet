@@ -1,8 +1,32 @@
 //! Bounded local prediction with contiguous input IDs and authoritative replay.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, io};
 
-use crate::authority::Checkpoint;
+use crate::{MAX_SNAPSHOT_BYTES, authority::Checkpoint};
+
+const HEADER: usize = 8;
+
+/// Decode the first input ID and fixed-size records without allocating. Use
+/// the same N as the encoder. Validate game values and the per-player window
+/// before queuing. Older IDs can be present in several successive snapshots.
+pub fn decode_inputs<const N: usize>(
+    data: &[u8],
+) -> io::Result<impl ExactSizeIterator<Item = (u64, &[u8; N])>> {
+    if !(1..=MAX_SNAPSHOT_BYTES - HEADER).contains(&N)
+        || !(HEADER + N..=MAX_SNAPSHOT_BYTES).contains(&data.len())
+        || !(data.len() - HEADER).is_multiple_of(N)
+    {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let first = u64::from_be_bytes(data[..HEADER].try_into().unwrap());
+    let records = data[HEADER..].chunks_exact(N);
+    if first == 0 || first.checked_add(records.len() as u64 - 1).is_none() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(records.enumerate().map(move |(i, value)| {
+        (first + i as u64, value.try_into().unwrap())
+    }))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PredictionError {
@@ -56,6 +80,29 @@ impl<S: Clone, I, F: Fn(&mut S, &I)> Prediction<S, I, F> {
             .iter()
             .enumerate()
             .map(move |(i, input)| (ack + i as u64 + 1, input))
+    }
+
+    /// Encode as many of the oldest pending inputs as fit one snapshot. Send
+    /// this each tick until acknowledged, including when the player is idle.
+    /// The wire format is a big-endian starting ID and contiguous N-byte items.
+    /// Both endpoints must agree on the game format and width in advance.
+    pub fn encode_pending<const N: usize>(
+        &self,
+        encode: impl Fn(&I) -> [u8; N],
+    ) -> io::Result<Option<Vec<u8>>> {
+        if !(1..=MAX_SNAPSHOT_BYTES - HEADER).contains(&N) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if self.inputs.is_empty() {
+            return Ok(None);
+        }
+        let count = self.inputs.len().min((MAX_SNAPSHOT_BYTES - HEADER) / N);
+        let mut data = Vec::with_capacity(HEADER + count * N);
+        data.extend_from_slice(&(self.confirmed.ack + 1).to_be_bytes());
+        for input in self.inputs.iter().take(count) {
+            data.extend_from_slice(&encode(input));
+        }
+        Ok(Some(data))
     }
 
     /// A full window applies backpressure. No unacknowledged input is evicted.

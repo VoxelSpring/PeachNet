@@ -78,6 +78,25 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  compare:
+    name: Compare arena results
+    runs-on: ubuntu-latest
+    needs: native
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Download both reports
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" --pattern 'probe-*' --dir artifacts
+      - name: Validate every workload and compare virtual replays
+        run: python3 tools/check_arena.py artifacts "$GITHUB_SHA"
+
   android:
     name: Check Android ARM64 library
     runs-on: ubuntu-latest

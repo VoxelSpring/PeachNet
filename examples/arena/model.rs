@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use peach_net::{
     Outcome,
     authority::{Authority, Checkpoint, Decision, Lease},
-    prediction::{Prediction, Reconciliation},
+    prediction::{Prediction, Reconciliation, decode_inputs},
 };
 use serde_json::{Value, json};
 
@@ -66,9 +66,7 @@ impl Client {
         if !repeat || self.done() {
             return None;
         }
-        let mut data = (self.motion.confirmed().ack + 1).to_be_bytes().to_vec();
-        data.extend(self.motion.pending().map(|(_, &delta)| delta));
-        Some(data)
+        self.motion.encode_pending(|&delta| [delta]).unwrap()
     }
 
     pub fn receive(&mut self, tick: u64, packet: &[u8], now_us: u64) {
@@ -116,10 +114,7 @@ impl Server {
 
     pub fn receive(&mut self, packet: &[u8]) {
         assert!((9..=8 + INPUTS as usize).contains(&packet.len()));
-        let first = u64::from_be_bytes(packet[..8].try_into().unwrap());
-        assert!((1..=INPUTS).contains(&first));
-        for (offset, &delta) in packet[8..].iter().enumerate() {
-            let id = first + offset as u64;
+        for (id, &[delta]) in decode_inputs::<1>(packet).unwrap() {
             assert!(id <= INPUTS && (1..=3).contains(&delta));
             if id > self.slot.checkpoint().ack {
                 self.waiting.entry(id).or_insert(delta);
