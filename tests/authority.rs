@@ -27,12 +27,21 @@ fn reconnect_restores_ack_and_replays_only_the_remaining_inputs() {
     assert!(!slot.disconnect(&old));
     let never = |_: &i32| -> Result<i32, ()> { panic!("unexpected simulation") };
     assert_eq!(slot.step(&old, 6, 2, never), Ok(Decision::Inactive));
-    assert_eq!(slot.step(&live, 6, 1, never), Ok(Decision::Command(Outcome::Duplicate)));
+    assert_eq!(
+        slot.step(&live, 6, 1, never),
+        Ok(Decision::Command(Outcome::Duplicate))
+    );
     assert_eq!(slot.step(&live, 5, 2, never), Ok(Decision::StaleTick));
-    assert_eq!(slot.step(&live, 6, 3, never), Ok(Decision::Command(Outcome::Gap { expected: 2 })));
+    assert_eq!(
+        slot.step(&live, 6, 3, never),
+        Ok(Decision::Command(Outcome::Gap { expected: 2 }))
+    );
     assert_eq!(slot.step(&live, 6, 2, |_| Err("occupied")), Err("occupied"));
     assert_eq!(slot.checkpoint(), &frame(5, 1, 13));
-    assert_eq!(local.reconcile(slot.checkpoint().clone()), Ok(Reconciliation::Accepted { replayed: 2 }));
+    assert_eq!(
+        local.reconcile(slot.checkpoint().clone()),
+        Ok(Reconciliation::Accepted { replayed: 2 })
+    );
     assert_eq!(*local.state(), 16);
     let mut resumed = Authority::new(slot.checkpoint().clone());
     let next = resumed.connect();
@@ -40,7 +49,10 @@ fn reconnect_restores_ack_and_replays_only_the_remaining_inputs() {
     for (id, input) in local.pending() {
         assert_eq!(resumed.step(&next, id + 4, id, |s| Ok(s + input)), applied);
     }
-    assert_eq!(local.reconcile(resumed.checkpoint().clone()), Ok(Reconciliation::Accepted { replayed: 0 }));
+    assert_eq!(
+        local.reconcile(resumed.checkpoint().clone()),
+        Ok(Reconciliation::Accepted { replayed: 0 })
+    );
     assert_eq!(local.confirmed(), &frame(7, 3, 16));
     assert_eq!(local.pending().len(), 0);
     assert!(resumed.disconnect(&next));
@@ -52,14 +64,23 @@ fn invalid_frames_and_counter_exhaustion_never_discard_unacked_input() {
     let mut p = Prediction::new(frame(9, u64::MAX - 1, 10), 2, |s, input: &i32| *s += input);
     assert_eq!(p.predict(3), Ok(u64::MAX));
     assert_eq!(p.predict(1), Err(PredictionError::IdExhausted));
-    assert_eq!(p.reconcile(frame(10, 0, 0)), Err(PredictionError::AckRegressed));
-    assert_eq!(p.reconcile(frame(9, u64::MAX, 0)), Ok(Reconciliation::Stale));
+    assert_eq!(
+        p.reconcile(frame(10, 0, 0)),
+        Err(PredictionError::AckRegressed)
+    );
+    assert_eq!(
+        p.reconcile(frame(9, u64::MAX, 0)),
+        Ok(Reconciliation::Stale)
+    );
     assert_eq!(p.pending().next(), Some((u64::MAX, &3)));
     assert_eq!(*p.state(), 13);
     let mut p = Prediction::new(frame(9, 1, 0), 2, |s, input: &i32| *s += input);
     p.predict(4).unwrap();
     assert_eq!(p.reconcile(frame(10, 3, 0)), Err(PredictionError::AckAhead));
-    assert_eq!(p.reconcile(frame(10, 1, -1)), Ok(Reconciliation::Accepted { replayed: 1 }));
+    assert_eq!(
+        p.reconcile(frame(10, 1, -1)),
+        Ok(Reconciliation::Accepted { replayed: 1 })
+    );
     assert_eq!(*p.state(), 3);
 }
 

@@ -154,6 +154,23 @@ impl Session {
         rx.borrow_and_update().clone().ok_or_else(disconnected)
     }
 
+    /// Poll at a fixed simulation tick without waiting for the network.
+    pub fn try_recv_snapshot(&mut self) -> io::Result<Option<Snapshot>> {
+        let rx = self.snapshots.get_mut();
+        match rx.has_changed() {
+            Ok(true) => Ok(rx.borrow_and_update().clone()),
+            Ok(false) => Ok(None),
+            Err(_) => {
+                let last = rx.borrow_and_update();
+                if last.has_changed() {
+                    Ok(last.clone())
+                } else {
+                    Err(disconnected())
+                }
+            }
+        }
+    }
+
     /// Queue an event. Use an explicit application acknowledgment for world edits.
     /// KCP applies bounded backpressure. Independent QUIC streams can reorder.
     pub async fn send_event(&self, data: &[u8]) -> io::Result<()> {
@@ -175,6 +192,15 @@ impl Session {
             .recv()
             .await
             .ok_or_else(disconnected)
+    }
+
+    /// Poll a reliable event without stalling other players on a quiet peer.
+    pub fn try_recv_event(&mut self) -> io::Result<Option<Vec<u8>>> {
+        match self.events.get_mut().try_recv() {
+            Ok(packet) => Ok(Some(packet)),
+            Err(mpsc::error::TryRecvError::Empty) => Ok(None),
+            Err(mpsc::error::TryRecvError::Disconnected) => Err(disconnected()),
+        }
     }
 
     /// Pace this transfer independently. Share a total budget across callers.

@@ -52,7 +52,10 @@ impl<S: Clone, I, F: Fn(&mut S, &I)> Prediction<S, I, F> {
     /// Re-send the oldest pending inputs first, including after reconnecting.
     pub fn pending(&self) -> impl ExactSizeIterator<Item = (u64, &I)> {
         let ack = self.confirmed.ack;
-        self.inputs.iter().enumerate().map(move |(i, input)| (ack + i as u64 + 1, input))
+        self.inputs
+            .iter()
+            .enumerate()
+            .map(move |(i, input)| (ack + i as u64 + 1, input))
     }
 
     /// A full window applies backpressure. No unacknowledged input is evicted.
@@ -60,7 +63,10 @@ impl<S: Clone, I, F: Fn(&mut S, &I)> Prediction<S, I, F> {
         if self.inputs.len() >= self.capacity {
             return Err(PredictionError::Full);
         }
-        let id = self.last_id.checked_add(1).ok_or(PredictionError::IdExhausted)?;
+        let id = self
+            .last_id
+            .checked_add(1)
+            .ok_or(PredictionError::IdExhausted)?;
         (self.simulate)(&mut self.predicted, &input);
         self.inputs.push_back(input);
         self.last_id = id;
@@ -86,6 +92,8 @@ impl<S: Clone, I, F: Fn(&mut S, &I)> Prediction<S, I, F> {
             (self.simulate)(&mut self.predicted, input);
         }
         self.confirmed = frame;
-        Ok(Reconciliation::Accepted { replayed: self.inputs.len() })
+        Ok(Reconciliation::Accepted {
+            replayed: self.inputs.len(),
+        })
     }
 }

@@ -35,7 +35,10 @@ pub struct Authority<S> {
 
 impl<S> Authority<S> {
     pub fn new(checkpoint: Checkpoint<S>) -> Self {
-        Self { current: None, checkpoint }
+        Self {
+            current: None,
+            checkpoint,
+        }
     }
 
     /// Call after authentication. This also invalidates any previous lease.
@@ -46,7 +49,9 @@ impl<S> Authority<S> {
     }
 
     pub fn is_active(&self, lease: &Lease) -> bool {
-        self.current.as_ref().is_some_and(|active| Arc::ptr_eq(&active.0, &lease.0))
+        self.current
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(&active.0, &lease.0))
     }
 
     /// A delayed disconnect from a previous session cannot evict its replacement.
@@ -81,7 +86,11 @@ impl<S> Authority<S> {
         let mut cursor = CommandCursor::resume(self.checkpoint.ack);
         let outcome = cursor.apply(id, || {
             let state = apply(&self.checkpoint.state)?;
-            self.checkpoint = Checkpoint { tick, ack: id, state };
+            self.checkpoint = Checkpoint {
+                tick,
+                ack: id,
+                state,
+            };
             Ok::<_, E>(())
         })?;
         Ok(Decision::Command(outcome))

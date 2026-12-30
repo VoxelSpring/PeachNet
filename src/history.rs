@@ -24,7 +24,10 @@ pub struct History<T, C> {
 
 impl<T, C> History<T, C> {
     pub fn new(max_age: u32) -> Self {
-        Self { max_age, frames: VecDeque::new() }
+        Self {
+            max_age,
+            frames: VecDeque::new(),
+        }
     }
 
     /// Reject duplicate and out-of-order samples. Holes remain explicit.
@@ -32,7 +35,11 @@ impl<T, C> History<T, C> {
         if self.frames.back().is_some_and(|(last, _)| tick <= *last) {
             return false;
         }
-        while self.frames.front().is_some_and(|(old, _)| tick - old > u64::from(self.max_age)) {
+        while self
+            .frames
+            .front()
+            .is_some_and(|(old, _)| tick - old > u64::from(self.max_age))
+        {
             self.frames.pop_front();
         }
         self.frames.push_back((tick, scene));
@@ -46,7 +53,9 @@ impl<T, C> History<T, C> {
         if age > u64::from(self.max_age) {
             return Err(RewindError::Expired);
         }
-        let index = self.frames.binary_search_by_key(&view, |(tick, _)| *tick)
+        let index = self
+            .frames
+            .binary_search_by_key(&view, |(tick, _)| *tick)
             .map_err(|_| RewindError::Missing)?;
         Ok(&self.frames[index].1)
     }

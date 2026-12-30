@@ -10,6 +10,7 @@ pub mod kcp_lane;
 mod ordering;
 pub mod prediction;
 pub mod quic;
+pub mod replication;
 mod session;
 pub mod simulation;
 

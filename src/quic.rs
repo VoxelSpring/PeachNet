@@ -29,12 +29,20 @@ pub fn client_config(trusted_der: &[u8]) -> io::Result<ClientConfig> {
 pub struct LocalPair {
     pub client: Connection,
     pub server: Connection,
-    _endpoints: [Endpoint; 2],
+    _room: LocalRoom,
 }
 
-/// Connect two real IPv4 loopback endpoints using a fresh, in-memory TLS identity.
-/// Requires a Tokio runtime with networking and time enabled.
-pub async fn localhost_pair() -> io::Result<LocalPair> {
+/// Multiple real loopback connections on a shared server endpoint. Keep this
+/// alive while exercising the sessions. Only for controlled local tests.
+pub struct LocalRoom {
+    listener: Endpoint,
+    dialer: Endpoint,
+    client_tls: ClientConfig,
+}
+
+impl LocalRoom {
+    /// Generate one fresh TLS identity. Requires a Tokio networking runtime.
+    pub fn new() -> io::Result<Self> {
     let identity = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])
         .map_err(io::Error::other)?;
     let cert = identity.cert.der().clone();
@@ -46,27 +54,36 @@ pub async fn localhost_pair() -> io::Result<LocalPair> {
     let bind = (Ipv4Addr::LOCALHOST, 0).into();
     let listener = Endpoint::server(server_tls, bind)?;
     let dialer = Endpoint::client(bind)?;
-    let connecting = dialer
-        .connect_with(client_tls, listener.local_addr()?, "localhost")
+    Ok(Self { listener, dialer, client_tls })
+    }
+
+    /// Pair one client with its accepted connection. Dial serially to avoid
+    /// mixing up the order of independent handshakes.
+    pub async fn connect(&mut self) -> io::Result<(Connection, Connection)> {
+    let connecting = self.dialer
+        .connect_with(self.client_tls.clone(), self.listener.local_addr()?, "localhost")
         .map_err(io::Error::other)?;
     let accept = async {
-        let incoming = listener.accept().await.ok_or_else(|| {
+        let incoming = self.listener.accept().await.ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotConnected, "loopback endpoint closed")
         })?;
         incoming.await.map_err(io::Error::other)
     };
     let dial = async { connecting.await.map_err(io::Error::other) };
-    let (client, server) = timeout(Duration::from_secs(10), async {
+    timeout(Duration::from_secs(10), async {
         tokio::try_join!(dial, accept)
     })
     .await
-    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "QUIC loopback handshake"))??;
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "QUIC loopback handshake"))?
+    }
+}
 
-    Ok(LocalPair {
-        client,
-        server,
-        _endpoints: [dialer, listener],
-    })
+/// Connect two real IPv4 loopback endpoints using a fresh, in-memory TLS identity.
+/// Requires a Tokio runtime with networking and time enabled.
+pub async fn localhost_pair() -> io::Result<LocalPair> {
+    let mut room = LocalRoom::new()?;
+    let (client, server) = room.connect().await?;
+    Ok(LocalPair { client, server, _room: room })
 }
 
 fn validate(len: usize, max: usize, kind: io::ErrorKind) -> io::Result<()> {
