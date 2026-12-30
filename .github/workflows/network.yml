@@ -1,0 +1,74 @@
+name: PeachNet
+on:
+  push:
+    branches: [main, feat/transport]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: network-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+
+jobs:
+  native:
+    name: Test and measure (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify toolchain and formatting
+        run: |
+          rustc -Vv
+          cargo fmt --all --check
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          cache-bin: false
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Test default and experimental modes
+        run: |
+          cargo test --locked
+          cargo test --locked --all-features
+          cargo clippy --locked --all-targets --all-features -- -D warnings
+      - name: Measure four local transport workloads
+        run: |
+          cargo run --locked --release --example probe --features kcp > probe.json
+          cat probe.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: probe-${{ runner.os }}
+          path: probe.json
+          if-no-files-found: error
+          retention-days: 14
+
+  android:
+    name: Check Android ARM64 library
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Type-check the library with the runner NDK
+        run: |
+          rustup target add aarch64-linux-android
+          bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$bin/aarch64-linux-android26-clang"
+          export AR_aarch64_linux_android="$bin/llvm-ar"
+          test -x "$CC_aarch64_linux_android"
+          cargo check --locked --lib --all-features --target aarch64-linux-android

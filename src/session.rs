@@ -268,7 +268,8 @@ async fn drive_kcp(
             let mut packet = Vec::with_capacity(1 + bytes.len());
             packet.push(KCP);
             packet.extend_from_slice(&bytes);
-            conn.send_datagram(packet.into()).map_err(io::Error::other)?;
+            conn.send_datagram(packet.into())
+                .map_err(io::Error::other)?;
         }
         // If the game stops reading, leave data in the KCP receive window so the
         // peer has to slow down. Never block snapshot processing on that window.

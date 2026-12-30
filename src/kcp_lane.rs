@@ -110,9 +110,10 @@ impl KcpLane {
         }
         self.last_flush = Some(now_ms);
         self.pushes = 0;
-        let result = self.kcp.update(self.clock_ms).and_then(|()| {
-            if force { self.kcp.flush() } else { Ok(()) }
-        });
+        let result = self
+            .kcp
+            .update(self.clock_ms)
+            .and_then(|()| if force { self.kcp.flush() } else { Ok(()) });
         if let Err(error) = result {
             // A partial flush cannot safely be resumed by the caller.
             self.failed = true;
