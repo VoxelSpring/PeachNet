@@ -40,8 +40,8 @@ pub async fn localhost_pair() -> io::Result<LocalPair> {
     let cert = identity.cert.der().clone();
     let key = PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der());
     let client_tls = client_config(cert.as_ref())?;
-    let server_tls = ServerConfig::with_single_cert(vec![cert], key.into())
-        .map_err(io::Error::other)?;
+    let server_tls =
+        ServerConfig::with_single_cert(vec![cert], key.into()).map_err(io::Error::other)?;
 
     let bind = (Ipv4Addr::LOCALHOST, 0).into();
     let listener = Endpoint::server(server_tls, bind)?;
@@ -212,13 +212,19 @@ mod tests {
         assert!(send_event(a, &[]).await.is_err());
         assert!(send_event(a, &[0; MAX_EVENT_BYTES + 1]).await.is_err());
         assert!(send_chunk(a, &[1], 0).await.is_err());
-        assert!(send_chunk(a, &vec![0; MAX_CHUNK_BYTES + 1], 1).await.is_err());
+        assert!(
+            send_chunk(a, &vec![0; MAX_CHUNK_BYTES + 1], 1)
+                .await
+                .is_err()
+        );
         for length in [0, 2, MAX_EVENT_BYTES + 1] {
             let mut stream = a.open_uni().await.map_err(io::Error::other)?;
             send_header(&mut stream, length, 1).await?;
             stream.write_all(&[1]).await.map_err(io::Error::other)?;
             stream.finish().map_err(io::Error::other)?;
-            let result = timeout(Duration::from_secs(3), recv_event(b)).await.unwrap();
+            let result = timeout(Duration::from_secs(3), recv_event(b))
+                .await
+                .unwrap();
             assert!(result.is_err());
         }
         Ok(())

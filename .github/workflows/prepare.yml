@@ -15,7 +15,7 @@ jobs:
       - name: Resolve dependency graph and format source
         run: |
           rustc -V
-          cargo generate-lockfile
+          cargo metadata --locked --no-deps --format-version 1 > /dev/null
           cargo fmt --all
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -28,5 +28,7 @@ jobs:
           retention-days: 1
       - name: Test the candidate
         run: |
+          cargo test --locked --no-fail-fast
           cargo test --locked --all-features --no-fail-fast
           cargo clippy --locked --all-features --all-targets -- -D warnings
+          cargo run --locked --features kcp --example probe

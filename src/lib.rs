@@ -1,7 +1,13 @@
-//! QUIC transport and repeatable network simulations for PeachCore.
+//! PeachNet sends snapshots, reliable events and paced terrain over one QUIC connection.
+//! See [Session::open] for the two-ended handshake and [simulation] for virtual links.
 #![forbid(unsafe_code)]
 
 #[cfg(feature = "kcp")]
 pub mod kcp_lane;
+mod ordering;
 pub mod quic;
+mod session;
 pub mod simulation;
+
+pub use ordering::{CommandCursor, Outcome};
+pub use session::{MAX_SNAPSHOT_BYTES, Mode, Session, Snapshot};
