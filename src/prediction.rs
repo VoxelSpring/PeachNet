@@ -19,13 +19,13 @@ pub fn decode_inputs<const N: usize>(
         return Err(io::ErrorKind::InvalidData.into());
     }
     let first = u64::from_be_bytes(data[..HEADER].try_into().unwrap());
-    let records = data[HEADER..].chunks_exact(N);
+    let records = data[HEADER..].chunks(N);
     if first == 0 || first.checked_add(records.len() as u64 - 1).is_none() {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    Ok(records.enumerate().map(move |(i, value)| {
-        (first + i as u64, value.try_into().unwrap())
-    }))
+    Ok(records
+        .enumerate()
+        .map(move |(i, value)| (first + i as u64, value.try_into().unwrap())))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

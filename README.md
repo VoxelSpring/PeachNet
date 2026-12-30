@@ -1,6 +1,6 @@
 # PeachNet
 
-面向多人 FPS 与开放世界沙盒的 Rust 网络库。首个接入目标是 [PeachCore](https://github.com/VoxelSpring/PeachCore)。当前版本能在一条经过 TLS 验证的 QUIC 连接上同时收发位置快照、可靠事件和限速地形区块，支持切换事件传输方案。
+面向多人 FPS 与开放世界沙盒的 Rust 网络库。首个接入目标是 [PeachCore](https://github.com/VoxelSpring/PeachCore)。当前版本能在一条经过 TLS 验证的 QUIC 连接上同时收发位置快照、可靠事件和限速地形区块，支持切换事件传输方案。现在还提供玩家预测和校正、历史场景查询、按可见区域同步实体，以及一套 [60 Hz 无窗口多人样例](examples/arena.rs)。
 
 **0.1 实验版**　默认使用 QUIC。启用 `kcp` 特性后，可以让双方在建连时选择 KCP over QUIC Datagram。两种模式复用快照、区块、QUIC 加密与拥塞控制。游戏账户认证、服务器命中判定和存档持久化由上层实现。
 
@@ -37,13 +37,72 @@ async fn main() -> std::io::Result<()> {
 
 跨进程接入时，调用方先通过 Quinn 创建端点并验证证书，保留端点的生命周期，然后把专用的 `quinn::Connection` 交给 `Session::open`。连接须支持至少 1101 字节的 Datagram。启用实验通道时，两端把模式改为 `Mode::Kcp { conv: 42 }`。会话号只用来区分会话。
 
+## FPS 移动与命中
+
+客户端用 [Prediction](src/prediction.rs) 立即模拟输入。每个发送步用不同的快照步号重发尚未确认的连续输入，直到服务端返回累计确认。双方事先约定每条输入的固定字节数。每包用 8 字节存大端起始编号，余下 1016 字节优先装最早的输入。建议把窗口设置在一包可容纳的范围内。窗口满时暂停预测或重新同步，不能跳过缺号。一个方向的快照只有一个最新值，多类状态需要合包。
+
+下面演示两次移动。服务器判定第一次移动碰到了障碍，客户端用权威位置覆盖本地位置，随后重放第二次移动。
+
+```rust
+use peach_net::{
+    authority::{Authority, Checkpoint, Decision},
+    prediction::{Prediction, decode_inputs},
+    Outcome,
+};
+
+let initial = Checkpoint { tick: 0, ack: 0, state: 0_i32 };
+let mut player = Authority::new(initial.clone());
+let lease = player.connect();
+let mut client = Prediction::new(initial, 64, |x, &dx: &u8| *x += i32::from(dx));
+client.predict(3).unwrap();
+client.predict(2).unwrap();
+assert_eq!(*client.state(), 5);
+
+let packet = client.encode_pending(|&dx| [dx]).unwrap().unwrap();
+let (id, &[dx]) = decode_inputs::<1>(&packet).unwrap().next().unwrap();
+let result = player.step(&lease, 7, id, |x| Ok::<_, ()>(*x + i32::from(dx.min(1))));
+assert_eq!(result, Ok(Decision::Command(Outcome::Applied)));
+client.reconcile(player.checkpoint().clone()).unwrap();
+assert_eq!(*client.state(), 3);
+assert_eq!(client.pending().next(), Some((2, &2)));
+```
+
+- 每个已认证玩家在每个世界持有一个 [Authority](src/authority.rs)。服务器决定模拟步、验证输入值和允许排队的编号范围。每个模拟步最多应用一个新编号。新连接取得的 `Lease` 使旧连接失效。保存或恢复检查点时一起处理步号、确认号和状态。预测函数只做可重复的状态演算，单次扣弹、音效和永久写入另行处理。
+- 固定步循环可以用 `Session::try_recv_event` 和 `try_recv_snapshot` 轮询各玩家。一次只消费一个事件或最新快照。`Ok(None)` 表示暂时没有数据。接收任务意外退出时可用 `driver_error()` 查看本地原因。
+- 每步将目标和可移动掩体一起写入 [History](src/history.rs)。游戏按服务器时钟校验开火时刻和回溯上限。`rewind(now, view)` 只返回指定步的完整场景，未来、过期、缺帧分别报错。具体射线相交、射速和伤害由游戏实现。
+
+## 沙盒建造与可见区域
+
+每个观察者保留一个 [Replicator](src/replication.rs) 和一个客户端 `Replica`。服务端传入有权限查看的候选实体和立方体范围 `Interest`。位置仅用来筛选，客户端需要的坐标要包含在实体内容中。`prepare` 产生一批新增、替换和删除，客户端 `apply` 成功后回传序号，服务端 `acknowledge` 才推进基线。离开范围或删除时发出删除记录。
+
+- 通过可靠事件发送。每批预算 19–1024 字节，含 8 字节批号，每项另有 8 字节实体编号与 2 字节长度，零长度表示删除。超出预算的大对象走区块接口。若业务层添加消息头，需相应减小预算。
+- 一次等待一批确认，丢失确认后原样重发。重连时两端保留同一份同步进度，或共同清空后从头开始。分区索引、每秒带宽分配和权限变化由游戏管理。大世界应先按区域筛选候选集，避免逐观察者遍历整个世界。
+
 ### 如何避免重连后重复扣材料
 
 `send_event` 返回只说明本端接收了发送请求。游戏为每个玩家和世界保存一个 [CommandCursor](src/ordering.rs)，命令编号从 1 开始。收到下一个连续编号时，在同一个事务中记录编号和建造结果，提交成功后回复确认。重复命令直接回复已提交编号，遇到缺号就请求从缺口重放。重新连接后用 `CommandCursor::resume` 恢复游标。若只在内存中保留游标，进程崩溃后的去重没有保障。
 
+[双人建造测试](tests/sandbox.rs) 让两个连接争用一个格子。成功的一方在确认前断开，重新连接后重复提交并恢复实体同步。测试核对世界只增加一个格子，只有成功的一方消耗材料。
+
 ## 怎样复现测量
 
-[GitHub Actions](https://github.com/VoxelSpring/PeachNet/actions/workflows/network.yml) 在 Windows 与 Linux 上分别运行默认模式、KCP 模式、Clippy 和优化版探针，并在独立任务中交叉检查 Android ARM64 库。Android 检查不含设备测试。云端产物 `probe-Windows` 和 `probe-Linux` 各含一份 `probe.json`。
+[GitHub Actions](https://github.com/VoxelSpring/PeachNet/actions/workflows/network.yml) 在 Windows 与 Linux 上分别运行默认模式、KCP 模式、Clippy 和优化版探针，并在独立任务中交叉检查 Android ARM64 库。Android 检查不含设备测试。云端产物 `probe-Windows` 和 `probe-Linux` 各含 `probe.json` 和 `arena.json`。仓库的 [Agent 开发入口](AGENTS.md) 列出了按提交检查和下载的步骤。
+
+### 多人权威模拟
+
+云端执行 `cargo run --locked --release --example arena --features kcp`。每个客户端以 60 Hz 产生 120 次一维移动，第 30 次遇到只有服务端可见的障碍。每组独立核验预期终点、服务器位置、客户端位置和全部确认。每平台有 15 组，两个平台的报告由[检查脚本](tools/check_arena.py)自动比对。
+
+| 网络 | 每组客户端 | 比较内容 |
+| --- | --- | --- |
+| `ipv4_loopback` | 16、128 | 一个进程、共享服务器端点、每人独立 QUIC 连接。逐条 QUIC 事件、逐条 KCP over QUIC 事件、Datagram 重复携带未确认输入三种方案 |
+| `impaired_loopback` | 16 | 相同三种方案。握手完成后在[两端之间](src/quic/impaired.rs)对实际加密数据包双向施加 50 ± 10 毫秒单向延迟和 5% 丢包概率。固定随机种子，操作系统调度和分包会改变每次结果 |
+| `virtual_datagrams` | 16、128 | [纯虚拟输入与状态包](examples/arena/weak.rs)，无 QUIC 连接。基础 RTT 与丢包率分别为 80 毫秒和 2%、100 毫秒和 5%、150 毫秒和 5%。每方向抖动 ±18 毫秒、重复率 5%、上限 64 KiB/s。除 CPU 时间外各字段须跨平台一致 |
+
+`checks.input_ack_us` 从输入产生计到客户端读到覆盖这条输入的累计确认，包含排队和等待模拟步。`first_divergence_tick` 是首次出现预期移动与权威结算差异的服务端步号。`recovery_us` 从服务端拒绝那次移动计到客户端完成校正。`server_step_us` 只计服务器轮询、运算和快照入队，`tick_lateness_us` 另计实际开始相对计划时刻的偏差。进程 CPU 时间包括双方和链路模拟。虚拟包使用虚拟时间，只统计应用载荷。
+
+这些是约两秒输入加收尾时间的短测。尚未覆盖真实地图、全员相互可见时的广播、长局、真人、公网及移动设备。
+
+### 单连接交火与区块传输
 
 [对照探针](examples/probe.rs) 用相同序号和固定种子，按 60 Hz 发送 120 次模拟开火事件并由服务端回送，同时向客户端发送位置快照。两种模式各测两遍，一遍没有区块，一遍并发传输 128 KiB 区块，限速 128 KiB/s。
 
