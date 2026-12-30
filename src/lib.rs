@@ -3,9 +3,12 @@
 #![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 
+pub mod authority;
+pub mod history;
 #[cfg(feature = "kcp")]
 pub mod kcp_lane;
 mod ordering;
+pub mod prediction;
 pub mod quic;
 mod session;
 pub mod simulation;
