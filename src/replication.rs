@@ -229,7 +229,9 @@ impl Replicator {
         limit: usize,
     ) -> Result<usize, DeltaError> {
         let limit = limit.min(self.window - self.pending.len());
-        if limit == 0 { return Ok(0); }
+        if limit == 0 {
+            return Ok(0);
+        }
         let known = &self.projected.entities;
         let mut dirty = BTreeSet::new();
         for (&id, entity) in world {
@@ -254,7 +256,9 @@ impl Replicator {
         if dirty.is_empty() {
             return Ok(0);
         }
-        let mut sequence = self.projected.ack
+        let mut sequence = self
+            .projected
+            .ack
             .checked_add(1)
             .ok_or(DeltaError::SequenceExhausted)?;
         let mut bytes = Vec::with_capacity(self.budget);
@@ -275,7 +279,9 @@ impl Replicator {
                     bytes = Vec::new();
                     break;
                 }
-                sequence = sequence.checked_add(1).ok_or(DeltaError::SequenceExhausted)?;
+                sequence = sequence
+                    .checked_add(1)
+                    .ok_or(DeltaError::SequenceExhausted)?;
                 bytes = Vec::with_capacity(self.budget);
                 bytes.extend_from_slice(&sequence.to_be_bytes());
             }
@@ -284,10 +290,14 @@ impl Replicator {
             bytes.extend_from_slice(data);
             next_id = id.wrapping_add(1);
         }
-        if !bytes.is_empty() { batches.push(bytes); }
+        if !bytes.is_empty() {
+            batches.push(bytes);
+        }
         let count = batches.len();
         for bytes in batches {
-            self.projected.apply(&bytes).expect("internally encoded delta");
+            self.projected
+                .apply(&bytes)
+                .expect("internally encoded delta");
             self.pending.push_back(bytes);
         }
         self.next_id = next_id;
@@ -330,11 +340,29 @@ mod tests {
         sender.projected.ack = u64::MAX - 1;
         sender.committed = u64::MAX - 1;
         let world = BTreeMap::from([
-            (1, Entity { position: [0; 3], payload: vec![1] }),
-            (2, Entity { position: [0; 3], payload: vec![2] }),
+            (
+                1,
+                Entity {
+                    position: [0; 3],
+                    payload: vec![1],
+                },
+            ),
+            (
+                2,
+                Entity {
+                    position: [0; 3],
+                    payload: vec![2],
+                },
+            ),
         ]);
-        let view = Interest { center: [0; 3], radius: 1 };
-        assert!(matches!(sender.prepare_window(&world, view), Err(DeltaError::SequenceExhausted)));
+        let view = Interest {
+            center: [0; 3],
+            radius: 1,
+        };
+        assert!(matches!(
+            sender.prepare_window(&world, view),
+            Err(DeltaError::SequenceExhausted)
+        ));
         assert!(sender.pending.is_empty());
         assert!(sender.projected.entities.is_empty());
         assert_eq!(sender.projected.ack, u64::MAX - 1);

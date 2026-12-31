@@ -15,7 +15,7 @@ pub mod replication;
 mod session;
 pub mod simulation;
 
-pub use ordering::{CommandCursor, Outcome};
 pub use bandwidth::{ChunkBudget, ChunkStats};
+pub use ordering::{CommandCursor, Outcome};
 pub use quinn;
 pub use session::{MAX_SNAPSHOT_BYTES, Mode, Session, SessionConfig, Snapshot};

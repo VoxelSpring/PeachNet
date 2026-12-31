@@ -214,19 +214,39 @@ fn one_scan_windows_match_individual_batches_across_edits_and_interest_changes()
     let mut replica = Replica::with_window(7).unwrap();
     for round in 0..4 {
         match round {
-            1 => { for id in (0..128).step_by(3) { world.insert(id, entity(0, 42)); } }
-            2 => { world.retain(|id, _| id % 2 == 0); }
-            3 => { for value in world.values_mut() { value.position = [9; 3]; } }
+            1 => {
+                for id in (0..128).step_by(3) {
+                    world.insert(id, entity(0, 42));
+                }
+            }
+            2 => {
+                world.retain(|id, _| id % 2 == 0);
+            }
+            3 => {
+                for value in world.values_mut() {
+                    value.position = [9; 3];
+                }
+            }
             _ => {}
         }
         loop {
             let mut expected = Vec::new();
-            while let Some(packet) = serial.prepare_next(&world, VIEW).unwrap() { expected.push(packet.to_vec()); }
-            let actual: Vec<_> = bulk.prepare_window(&world, VIEW).unwrap().map(<[u8]>::to_vec).collect();
+            while let Some(packet) = serial.prepare_next(&world, VIEW).unwrap() {
+                expected.push(packet.to_vec());
+            }
+            let actual: Vec<_> = bulk
+                .prepare_window(&world, VIEW)
+                .unwrap()
+                .map(<[u8]>::to_vec)
+                .collect();
             assert_eq!(actual, expected);
-            if actual.is_empty() { break; }
+            if actual.is_empty() {
+                break;
+            }
             assert_eq!(bulk.prepare_window(&world, VIEW).unwrap().len(), 0);
-            for packet in actual.iter().rev() { replica.apply(packet).unwrap(); }
+            for packet in actual.iter().rev() {
+                replica.apply(packet).unwrap();
+            }
             assert!(serial.acknowledge(replica.ack()));
             assert!(bulk.acknowledge(replica.ack()));
         }
@@ -239,11 +259,24 @@ fn invalid_bulk_input_keeps_pending_bytes_and_sequence_unchanged() {
     let mut world = BTreeMap::from([(1, entity(0, 1)), (2, entity(0, 2))]);
     let mut sender = Replicator::with_window(19, 4).unwrap();
     let first = sender.prepare_next(&world, VIEW).unwrap().unwrap().to_vec();
-    world.insert(3, Entity { position: [0; 3], payload: vec![0; 2] });
-    assert!(matches!(sender.prepare_window(&world, VIEW), Err(DeltaError::InvalidEntity(3))));
+    world.insert(
+        3,
+        Entity {
+            position: [0; 3],
+            payload: vec![0; 2],
+        },
+    );
+    assert!(matches!(
+        sender.prepare_window(&world, VIEW),
+        Err(DeltaError::InvalidEntity(3))
+    ));
     assert_eq!(sender.pending().collect::<Vec<_>>(), [first.as_slice()]);
     world.remove(&3);
-    let next: Vec<_> = sender.prepare_window(&world, VIEW).unwrap().map(<[u8]>::to_vec).collect();
+    let next: Vec<_> = sender
+        .prepare_window(&world, VIEW)
+        .unwrap()
+        .map(<[u8]>::to_vec)
+        .collect();
     assert_eq!(next.len(), 1);
     assert_eq!(u64::from_be_bytes(next[0][..8].try_into().unwrap()), 2);
 }

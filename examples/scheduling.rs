@@ -2,50 +2,88 @@
 use std::{collections::BTreeMap, env, io, time::Duration};
 
 use peach_net::{
-    ChunkBudget, Mode, Session, SessionConfig, quic::localhost_pair,
+    ChunkBudget, Mode, Session, SessionConfig,
+    quic::localhost_pair,
     replication::{Entity, Interest, Replica, Replicator},
 };
 use serde_json::{Value, json};
 use tokio::time::{Instant, timeout};
 
-const VIEW: Interest = Interest { center: [0; 3], radius: 100_000 };
+const VIEW: Interest = Interest {
+    center: [0; 3],
+    radius: 100_000,
+};
 const OBSERVERS: usize = 16;
 const ROUNDS: usize = 3;
 
 #[derive(Default)]
-struct Generation { nanos: u64, batches: usize, bytes: usize, calls: usize }
+struct Generation {
+    nanos: u64,
+    batches: usize,
+    bytes: usize,
+    calls: usize,
+}
 
 fn synchronize(
-    sender: &mut Replicator, receiver: &mut Replica,
-    world: &BTreeMap<u64, Entity>, bulk: bool, stats: &mut Generation,
+    sender: &mut Replicator,
+    receiver: &mut Replica,
+    world: &BTreeMap<u64, Entity>,
+    bulk: bool,
+    stats: &mut Generation,
 ) {
     loop {
         let start = std::time::Instant::now();
         let mut packets = Vec::new();
         if bulk {
             stats.calls += 1;
-            packets.extend(sender.prepare_window(world, VIEW).unwrap().map(<[u8]>::to_vec));
+            packets.extend(
+                sender
+                    .prepare_window(world, VIEW)
+                    .unwrap()
+                    .map(<[u8]>::to_vec),
+            );
         } else {
             loop {
                 stats.calls += 1;
-                let Some(packet) = sender.prepare_next(world, VIEW).unwrap() else { break };
+                let Some(packet) = sender.prepare_next(world, VIEW).unwrap() else {
+                    break;
+                };
                 packets.push(packet.to_vec());
             }
         }
         stats.nanos += start.elapsed().as_nanos() as u64;
-        if packets.is_empty() { break; }
+        if packets.is_empty() {
+            break;
+        }
         stats.batches += packets.len();
         stats.bytes += packets.iter().map(Vec::len).sum::<usize>();
-        for packet in packets.iter().rev() { receiver.apply(packet).unwrap(); }
+        for packet in packets.iter().rev() {
+            receiver.apply(packet).unwrap();
+        }
         assert!(sender.acknowledge(receiver.ack()));
     }
 }
 
 fn replication(entities: usize, bulk: bool) -> Value {
-    let mut world: BTreeMap<_, _> = (0..entities as u64).map(|id| (id, Entity {
-        position: [id as i64 % 64, 0, id as i64 / 64], payload: vec![0; 16],
-    })).collect();
-    let mut peers: Vec<_> = (0..OBSERVERS).map(|_| (Replicator::with_window(256, 64).unwrap(), Replica::with_window(64).unwrap())).collect();
+    let mut world: BTreeMap<_, _> = (0..entities as u64)
+        .map(|id| {
+            (
+                id,
+                Entity {
+                    position: [id as i64 % 64, 0, id as i64 / 64],
+                    payload: vec![0; 16],
+                },
+            )
+        })
+        .collect();
+    let mut peers: Vec<_> = (0..OBSERVERS)
+        .map(|_| {
+            (
+                Replicator::with_window(256, 64).unwrap(),
+                Replica::with_window(64).unwrap(),
+            )
+        })
+        .collect();
     for (sender, receiver) in &mut peers {
         synchronize(sender, receiver, &world, true, &mut Generation::default());
     }
@@ -62,7 +100,11 @@ fn replication(entities: usize, bulk: bool) -> Value {
     }
     for (_, receiver) in &peers {
         assert_eq!(receiver.entities().len(), world.len());
-        assert!(world.iter().all(|(id, entity)| receiver.entities().get(id) == Some(&entity.payload)));
+        assert!(
+            world
+                .iter()
+                .all(|(id, entity)| receiver.entities().get(id) == Some(&entity.payload))
+        );
     }
     json!({
         "strategy": if bulk { "window_scan" } else { "per_batch_scan" },
@@ -77,7 +119,10 @@ async fn chunks(shared: bool) -> io::Result<Value> {
     const RATE: u32 = 64 * 1024;
     let pair = localhost_pair().await?;
     let config = SessionConfig {
-        chunk_budget: shared.then_some(ChunkBudget { bytes_per_second: RATE, concurrent_transfers: 2 }),
+        chunk_budget: shared.then_some(ChunkBudget {
+            bytes_per_second: RATE,
+            concurrent_transfers: 2,
+        }),
         ..SessionConfig::default()
     };
     let (client, server) = tokio::try_join!(
@@ -88,13 +133,17 @@ async fn chunks(shared: bool) -> io::Result<Value> {
     let start = Instant::now();
     let send = async {
         tokio::try_join!(
-            server.send_chunk(&payload, RATE), server.send_chunk(&payload, RATE),
-            server.send_chunk(&payload, RATE), server.send_chunk(&payload, RATE),
+            server.send_chunk(&payload, RATE),
+            server.send_chunk(&payload, RATE),
+            server.send_chunk(&payload, RATE),
+            server.send_chunk(&payload, RATE),
         )?;
         Ok::<_, io::Error>(())
     };
     let receive = async {
-        for _ in 0..4 { assert_eq!(client.recv_chunk().await?, payload); }
+        for _ in 0..4 {
+            assert_eq!(client.recv_chunk().await?, payload);
+        }
         Ok::<_, io::Error>(())
     };
     let controls = async {
@@ -131,15 +180,24 @@ async fn chunks(shared: bool) -> io::Result<Value> {
 async fn main() -> io::Result<()> {
     let mut cpu = Vec::new();
     for candidates in [4096, 16384] {
-        for bulk in [false, true] { cpu.push(replication(candidates, bulk)); }
+        for bulk in [false, true] {
+            cpu.push(replication(candidates, bulk));
+        }
     }
     let mut bulk = Vec::new();
     for shared in [false, true] {
-        bulk.push(timeout(Duration::from_secs(15), chunks(shared)).await.map_err(|_| io::ErrorKind::TimedOut)??);
+        bulk.push(
+            timeout(Duration::from_secs(15), chunks(shared))
+                .await
+                .map_err(|_| io::ErrorKind::TimedOut)??,
+        );
     }
-    println!("{}", json!({
-        "schema": "peach-net.scheduling/1", "commit": env::var("GITHUB_SHA").ok(),
-        "os": env::consts::OS, "replication_cpu": cpu, "chunk_loopback": bulk,
-    }));
+    println!(
+        "{}",
+        json!({
+            "schema": "peach-net.scheduling/1", "commit": env::var("GITHUB_SHA").ok(),
+            "os": env::consts::OS, "replication_cpu": cpu, "chunk_loopback": bulk,
+        })
+    );
     Ok(())
 }

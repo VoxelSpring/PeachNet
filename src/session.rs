@@ -114,7 +114,9 @@ impl Session {
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        if let Some(budget) = config.chunk_budget { budget.validate()?; }
+        if let Some(budget) = config.chunk_budget {
+            budget.validate()?;
+        }
         let hello = mode.hello();
         let exchange = async {
             if conn.max_datagram_size().unwrap_or_default() < 1101 {
