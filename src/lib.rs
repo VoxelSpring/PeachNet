@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod authority;
+mod bandwidth;
 pub mod history;
 #[cfg(feature = "kcp")]
 pub mod kcp_lane;
@@ -15,5 +16,6 @@ mod session;
 pub mod simulation;
 
 pub use ordering::{CommandCursor, Outcome};
+pub use bandwidth::{ChunkBudget, ChunkStats};
 pub use quinn;
 pub use session::{MAX_SNAPSHOT_BYTES, Mode, Session, SessionConfig, Snapshot};

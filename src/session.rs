@@ -10,6 +10,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use crate::quic;
+use crate::{ChunkBudget, ChunkStats, bandwidth::ChunkScheduler};
 
 pub const MAX_SNAPSHOT_BYTES: usize = 1024;
 const STATE: u8 = 1;
@@ -23,6 +24,9 @@ pub struct SessionConfig {
     /// Deadline for a complete accepted event, including its FIN.
     /// Applies to QUIC event streams, not the ordered KCP lane.
     pub event_read_timeout: Duration,
+    /// Aggregate bulk payload pacing and transfer concurrency. None preserves
+    /// per-call pacing only. Does not limit event or snapshot traffic.
+    pub chunk_budget: Option<ChunkBudget>,
 }
 
 impl Default for SessionConfig {
@@ -30,6 +34,7 @@ impl Default for SessionConfig {
         Self {
             event_readers: 16,
             event_read_timeout: Duration::from_secs(5),
+            chunk_budget: None,
         }
     }
 }
@@ -79,6 +84,7 @@ pub struct Session {
     outgoing: Option<Events>,
     drivers: JoinSet<()>,
     failure: Arc<OnceLock<io::Error>>,
+    chunks: Option<ChunkScheduler>,
 }
 
 fn malformed() -> io::Error {
@@ -108,6 +114,7 @@ impl Session {
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }
+        if let Some(budget) = config.chunk_budget { budget.validate()?; }
         let hello = mode.hello();
         let exchange = async {
             if conn.max_datagram_size().unwrap_or_default() < 1101 {
@@ -171,6 +178,7 @@ impl Session {
             outgoing,
             drivers,
             failure,
+            chunks: config.chunk_budget.map(ChunkScheduler::new),
         })
     }
 
@@ -249,9 +257,14 @@ impl Session {
         }
     }
 
-    /// Pace this transfer independently. Share a total budget across callers.
+    /// Enforce per-call pacing and the optional shared session bulk budget.
     pub async fn send_chunk(&self, data: &[u8], bytes_per_second: u32) -> io::Result<()> {
-        quic::send_chunk(&self.conn, data, bytes_per_second).await
+        quic::send_chunk_with_budget(&self.conn, data, bytes_per_second, self.chunks.as_ref()).await
+    }
+
+    /// Bulk payload admission counters when a shared budget is configured.
+    pub fn chunk_stats(&self) -> Option<ChunkStats> {
+        self.chunks.as_ref().map(ChunkScheduler::stats)
     }
 
     /// Keep this future alive until completion. Cancelling it discards the chunk.

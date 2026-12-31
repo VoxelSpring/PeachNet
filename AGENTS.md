@@ -12,6 +12,7 @@
 | 历史场景查询 | [History](src/history.rs) | [目标与移动掩体测试](tests/authority.rs) |
 | 实体同步和建造 | [Replicator](src/replication.rs) 和 [CommandCursor](src/ordering.rs) | [同步测试](tests/replication.rs)、[双人争用测试](tests/sandbox.rs)、replication.json 窗口对照 |
 | 弱网复现 | [虚拟链路](src/simulation.rs) 和 [本机传输](src/quic/impaired.rs) | [虚拟回放](examples/arena/weak.rs)、[报告检查](tools/check_arena.py) |
+| 批量差量与共享预算 | [同步](src/replication.rs) 和 [带宽](src/bandwidth.rs) | [批量回归](tests/replication.rs)、[并发区块回归](tests/bandwidth.rs)、scheduling.json |
 
 ## 一次改动如何验证
 

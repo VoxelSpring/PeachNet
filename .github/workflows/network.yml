@@ -73,6 +73,10 @@ jobs:
         run: |
           cargo run --locked --release --example replication > replication.json
           cat replication.json
+      - name: Measure replication scans and shared bulk scheduling
+        run: |
+          cargo run --locked --release --example scheduling > scheduling.json
+          cat scheduling.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: probe-${{ runner.os }}
@@ -80,6 +84,7 @@ jobs:
             probe.json
             arena.json
             replication.json
+            scheduling.json
           if-no-files-found: error
           retention-days: 14
 

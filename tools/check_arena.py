@@ -53,6 +53,40 @@ def verify(report, platform, commit):
     return deterministic
 
 
+def verify_scheduling(report, platform, commit):
+    require(report["schema"] == "peach-net.scheduling/1", "wrong scheduling schema")
+    require(report["commit"] == commit and report["os"] == platform, "wrong scheduling build")
+    seen = set()
+    pairs = {}
+    for run in report["replication_cpu"]:
+        candidates, strategy = run["candidates"], run["strategy"]
+        key = (candidates, strategy)
+        require(candidates in (4096, 16384) and strategy in ("per_batch_scan", "window_scan") and key not in seen, key)
+        seen.add(key)
+        require(run["observers"] == run["converged_observers"] == 16 and run["rounds"] == 3, run)
+        require(run["changed_per_round"] == candidates // 100, run)
+        require(run["payload_bytes"] == 16 and run["batch_budget"] == 256 and run["window"] == 64, run)
+        batches = (candidates // 100 + 8) // 9
+        require(run["batches"] == batches * 16 * 3 and run["generation_ns"] > 0, run)
+        calls = batches + 2 if strategy == "per_batch_scan" else 2
+        require(run["preparation_calls"] == calls * 16 * 3, run)
+        pairs[key] = run
+    require(len(seen) == 4, "missing scheduling CPU workloads")
+    for candidates in (4096, 16384):
+        before, after = (pairs[(candidates, mode)] for mode in ("per_batch_scan", "window_scan"))
+        require(before["wire_payload_bytes"] == after["wire_payload_bytes"], "batching changed payload")
+        print(platform, candidates, "candidate generation speedup:", round(before["generation_ns"] / after["generation_ns"], 2))
+    chunks = report["chunk_loopback"]
+    require([r["strategy"] for r in chunks] == ["per_transfer_budget", "session_budget"], "missing bulk workloads")
+    for run in chunks:
+        require(run["transfers"] == run["verified_chunks"] == 4 and run["chunk_bytes"] == 16384, run)
+        require(run["total_payload_bytes"] == run["rate_bytes_per_second"] == 65536, run)
+        require(run["controls_verified"] == 12 and run["elapsed_us"] > 0, run)
+    require(chunks[0]["scheduled_bytes"] is None and chunks[0]["peak_active_transfers"] is None, chunks[0])
+    require(chunks[1]["scheduled_bytes"] == 65536 and chunks[1]["peak_active_transfers"] == 2, chunks[1])
+    require(chunks[1]["elapsed_us"] >= 1_000_000, "aggregate payload exceeded configured admission rate")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
@@ -77,6 +111,8 @@ def main():
         require(replication["runs"][0]["wire_payload_bytes"] == replication["runs"][1]["wire_payload_bytes"], "replication payload changed")
         # Timing is evidence, not a platform-dependent pass/fail threshold.
         print(platform, "replication window speedup:", round(replication["runs"][0]["elapsed_us"] / replication["runs"][1]["elapsed_us"], 2))
+        scheduling = json.loads((path.parent / "scheduling.json").read_text(encoding="utf-8"))
+        verify_scheduling(scheduling, platform.lower(), args.commit)
     for key, expected in replays[0].items():
         actual = replays[1][key]
         require(expected == actual, ("replay mismatch", key, expected, actual))

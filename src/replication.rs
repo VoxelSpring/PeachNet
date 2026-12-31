@@ -46,7 +46,7 @@ pub enum DeltaError {
     Gap { expected: u64 },
 }
 
-/// Client view, also used as the server's last acknowledged baseline.
+/// Contiguous client state, also used internally to track queued changes.
 #[derive(Debug)]
 pub struct Replica {
     ack: u64,
@@ -203,9 +203,33 @@ impl Replicator {
         world: &BTreeMap<u64, Entity>,
         view: Interest,
     ) -> Result<Option<&[u8]>, DeltaError> {
-        if self.pending.len() >= self.window {
+        if self.queue_batches(world, view, 1)? == 0 {
             return Ok(None);
         }
+        Ok(self.pending.back().map(Vec::as_slice))
+    }
+
+    /// Fill the available window after scanning candidates and known entities
+    /// once. Returns only newly queued batches; pending() retains all retries.
+    /// Invalid entities or sequence exhaustion leave the entire window unchanged.
+    pub fn prepare_window(
+        &mut self,
+        world: &BTreeMap<u64, Entity>,
+        view: Interest,
+    ) -> Result<impl ExactSizeIterator<Item = &[u8]>, DeltaError> {
+        let before = self.pending.len();
+        self.queue_batches(world, view, self.window - before)?;
+        Ok(self.pending.iter().skip(before).map(Vec::as_slice))
+    }
+
+    fn queue_batches(
+        &mut self,
+        world: &BTreeMap<u64, Entity>,
+        view: Interest,
+        limit: usize,
+    ) -> Result<usize, DeltaError> {
+        let limit = limit.min(self.window - self.pending.len());
+        if limit == 0 { return Ok(0); }
         let known = &self.projected.entities;
         let mut dirty = BTreeSet::new();
         for (&id, entity) in world {
@@ -228,15 +252,15 @@ impl Replicator {
             }
         }
         if dirty.is_empty() {
-            return Ok(None);
+            return Ok(0);
         }
-        let sequence = self
-            .projected
-            .ack
+        let mut sequence = self.projected.ack
             .checked_add(1)
             .ok_or(DeltaError::SequenceExhausted)?;
         let mut bytes = Vec::with_capacity(self.budget);
         bytes.extend_from_slice(&sequence.to_be_bytes());
+        let mut batches = Vec::with_capacity(limit);
+        let mut next_id = self.next_id;
         // Resume at the first change that didn't fit, even if lower IDs keep moving.
         let start = self.next_id;
         for &id in dirty.range(start..).chain(dirty.range(..start)) {
@@ -245,19 +269,29 @@ impl Replicator {
                 .filter(|entity| view.contains(entity.position))
                 .map_or(&[][..], |entity| entity.payload.as_slice());
             if bytes.len() + ENTRY + data.len() > self.budget {
-                self.next_id = id;
-                break;
+                batches.push(bytes);
+                next_id = id;
+                if batches.len() == limit {
+                    bytes = Vec::new();
+                    break;
+                }
+                sequence = sequence.checked_add(1).ok_or(DeltaError::SequenceExhausted)?;
+                bytes = Vec::with_capacity(self.budget);
+                bytes.extend_from_slice(&sequence.to_be_bytes());
             }
             bytes.extend_from_slice(&id.to_be_bytes());
             bytes.extend_from_slice(&(data.len() as u16).to_be_bytes());
             bytes.extend_from_slice(data);
-            self.next_id = id.wrapping_add(1);
+            next_id = id.wrapping_add(1);
         }
-        self.projected
-            .apply(&bytes)
-            .expect("internally encoded delta");
-        self.pending.push_back(bytes);
-        Ok(self.pending.back().map(Vec::as_slice))
+        if !bytes.is_empty() { batches.push(bytes); }
+        let count = batches.len();
+        for bytes in batches {
+            self.projected.apply(&bytes).expect("internally encoded delta");
+            self.pending.push_back(bytes);
+        }
+        self.next_id = next_id;
+        Ok(count)
     }
 
     /// Frozen outstanding batches, oldest first. A cumulative ACK can cover
@@ -274,7 +308,7 @@ impl Replicator {
         self.committed
     }
 
-    /// Accept a newer cumulative ACK only within the transmitted prefix.
+    /// Accept a newer cumulative ACK only within the prepared prefix.
     pub fn acknowledge(&mut self, sequence: u64) -> bool {
         if sequence <= self.committed || sequence > self.projected.ack {
             return false;
@@ -283,5 +317,27 @@ impl Replicator {
         self.pending.drain(..count);
         self.committed = sequence;
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_that_exhausts_sequence_ids_is_not_partially_queued() {
+        let mut sender = Replicator::with_window(19, 2).unwrap();
+        sender.projected.ack = u64::MAX - 1;
+        sender.committed = u64::MAX - 1;
+        let world = BTreeMap::from([
+            (1, Entity { position: [0; 3], payload: vec![1] }),
+            (2, Entity { position: [0; 3], payload: vec![2] }),
+        ]);
+        let view = Interest { center: [0; 3], radius: 1 };
+        assert!(matches!(sender.prepare_window(&world, view), Err(DeltaError::SequenceExhausted)));
+        assert!(sender.pending.is_empty());
+        assert!(sender.projected.entities.is_empty());
+        assert_eq!(sender.projected.ack, u64::MAX - 1);
+        assert_eq!(sender.next_id, 0);
     }
 }

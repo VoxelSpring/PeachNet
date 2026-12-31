@@ -16,7 +16,7 @@ PeachCore 提供引擎及编辑器，PeachNet 独立维护网络能力。两者�
 | --- | --- | --- |
 | 位置、朝向等独立快照 | `send_snapshot` / `recv_snapshot` | 1–1024 字节。Datagram 尽力投递，每个方向只保留最新的一个模拟步。相同或更早的步号会被丢弃 |
 | 关键动作与确认 | `send_event` / `recv_event` | 1–1024 字节。默认每条事件单独开单向流。实验模式用一条有序 KCP 会话，丢失的早期事件会延后同通道的后续事件 |
-| 地形、蓝图 | `send_chunk` / `recv_chunk` | 1 字节至 4 MiB。独立双向流的发送半边，低优先级。每次调用单独限速，并发请求需分摊总预算 |
+| 地形、蓝图 | `send_chunk` / `recv_chunk` | 1 字节至 4 MiB。独立双向流的发送半边，低优先级。保留单次限速，可配置会话共享总预算与并发上限 |
 
 ## 最小示例
 
@@ -44,6 +44,12 @@ async fn main() -> std::io::Result<()> {
 跨进程接入时，调用方先通过 Quinn 创建端点并验证证书，保留端点的生命周期，然后把专用的 `quinn::Connection` 交给 `Session::open`。连接须支持至少 1101 字节的 Datagram。启用实验通道时，两端把模式改为 `Mode::Kcp { conv: 42 }`。会话号只用来区分会话。
 
 默认模式同时读取最多 16 条 QUIC 事件流，一条未完整到达的事件不会挡住其他读取槽内的事件或快照。`Session::open_with_config` 接受 `SessionConfig`，可设置 1–128 个读取槽及非零读取超时，默认 5 秒。超时从接受流开始计算，覆盖长度头、正文与 FIN；坏帧或超时会关闭会话，并通过 `driver_error()` 保留本地原因。事件队列保持 128 条上限，消费不足时施加背压。所有槽都被慢流占用时，新流等待空槽或会话超时。该设置只改变 QUIC 事件读取，不改变 KCP 通道的有序语义。
+
+### 区块共享预算
+
+`SessionConfig::chunk_budget` 可设为 `Some(ChunkBudget { bytes_per_second: 65536, concurrent_transfers: 2 })`，将本会话所有区块的载荷准入速率合计限制为每秒 64 KiB，最多同时打开两个区块发送流。速率必须非零，并发上限为 1–64。默认 `None` 保留原有单次限速，`send_chunk` 的每次调用速率限制仍同时生效。低层 `quic::send_chunk` 没有会话上下文，继续只限制自身。
+
+共享调度按小段排队，不积攒空闲额度，也不在慢调度后补发积欠额度。取消会释放发送名额；已经排定的小段额度可能浪费，但不会返还后被重复使用。事件和快照走独立路径。`chunk_stats()` 提供已准入载荷字节、当前及峰值并发数。此预算不是 UDP 线上字节或远端确认速率：QUIC 协议开销和重传另计，等待流控的每个活跃传输最多可持有一小段已准入数据，实际发送仍由 QUIC 拥塞控制决定。
 
 ## 输入预测、权威校正与历史查询
 
@@ -86,6 +92,7 @@ assert_eq!(client.pending().next(), Some((2, &2)));
 - 通过可靠事件发送。每批预算 19–1024 字节，含 8 字节批号，每项另有 8 字节实体编号与 2 字节长度，零长度表示删除。超出预算的大对象走区块接口。若业务层添加消息头，需相应减小预算。
 - `Replicator::new` 与 `Replica::default` 保留一次等待一批确认的行为，`prepare` 在有待确认批次时返回最早一批原始字节。高延迟链路可在两端分别使用 `Replicator::with_window(budget, window)` 与 `Replica::with_window(window)`，窗口为 1–64 批；接收窗口须不小于发送窗口。
 - 窗口模式用 `prepare_next` 连续生成新批次，达到窗口上限或没有变化时返回 `None`，用 `in_flight()` 区分。差量相对于已排队状态生成，接收方缓存乱序批次，仅发布连续前缀并回传累计确认；同编号、不同内容的未发布批次会被拒绝。`acknowledge` 可一次释放多批，过期或超出已排队前缀的确认被忽略。
+- `prepare_window` 一次扫描候选集与已知实体，然后填满可用窗口，返回仅含本次新批次的迭代器；原来的 `prepare_next` 保留。候选集、兴趣范围和状态在一次调用内保持一致，非法实体或序号耗尽不会发布半个窗口。待确认重发仍使用 `pending()`。批量生成减少重复扫描，大世界仍应先做区域筛选。
 - 丢失确认或重连后，使用 `pending()` 按原字节重发尚未确认的批次。`prepare_next` 自身不负责重发定时器；发送被取消或失败时也要保留这些待发字节。两端保留同一份同步进度，或共同清空后从头开始。窗口配置是本地配置，协议版本和批次字段保持不变。
 - 分区索引、每秒带宽分配和权限变化由接入方管理。大世界应先按区域筛选候选集，避免逐观察者遍历整个世界。权限或状态域重置时须清空双方同步上下文，避免继续重发旧批次。
 
@@ -97,7 +104,13 @@ assert_eq!(client.pending().next(), Some((2, &2)));
 
 ## 怎样复现测量
 
-[GitHub Actions](https://github.com/VoxelSpring/PeachNet/actions/workflows/network.yml) 在 Windows 与 Linux 上分别运行默认模式、KCP 模式、Clippy 和优化版探针，并在独立任务中交叉检查 Android ARM64 库。Android 检查不含设备测试。云端产物 `probe-Windows` 和 `probe-Linux` 各含 `probe.json`、`arena.json` 和 `replication.json`。仓库的 [Agent 开发入口](AGENTS.md) 列出了按提交检查和下载的步骤。
+[GitHub Actions](https://github.com/VoxelSpring/PeachNet/actions/workflows/network.yml) 在 Windows 与 Linux 上分别运行默认模式、KCP 模式、Clippy 和优化版探针，并在独立任务中交叉检查 Android ARM64 库。Android 检查不含设备测试。云端产物 `probe-Windows` 和 `probe-Linux` 各含 `probe.json`、`arena.json`、`replication.json` 和 `scheduling.json`。仓库的 [Agent 开发入口](AGENTS.md) 列出了按提交检查和下载的步骤。
+
+### 扫描成本与共享调度
+
+云端执行 `cargo run --locked --release --example scheduling`。纯 CPU 对照在 4096、16384 个候选实体和 16 个观察者下，分别比较逐批扫描与整窗扫描；预热初始同步后，运行三轮每轮约 1% 实体变更。两组使用相同 16 字节载荷、256 字节批预算与 64 批窗口，核对发出批数、字节数及全部观察者状态。`generation_ns` 只计生成与复制待发批次的墙钟时间，接收应用和初始化不计入，不表示网络延迟。
+
+同一探针还在真实 QUIC 回环连接并发传输四个 16 KiB 区块，对比每调用 64 KiB/s 与共享总额 64 KiB/s、并发上限 2，同时核对 12 组可靠事件及快照。共享组的发送时间应满足总额限制；延长总耗时是限制总流量的预期行为。虚拟时钟单测另验证空闲不积攒额度、取消不返还额度及名额释放。
 
 ### 实体同步窗口对照
 

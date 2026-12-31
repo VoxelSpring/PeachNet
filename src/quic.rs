@@ -19,6 +19,7 @@ use std::{
 use quinn::rustls::{RootCertStore, pki_types::PrivatePkcs8KeyDer};
 use quinn::{ClientConfig, Connection, Endpoint, RecvStream, SendStream, ServerConfig};
 use tokio::time::{Instant, sleep_until, timeout};
+use crate::bandwidth::ChunkScheduler;
 
 pub const MAX_EVENT_BYTES: usize = 1024;
 pub const MAX_CHUNK_BYTES: usize = 4 * 1024 * 1024;
@@ -179,21 +180,33 @@ pub(crate) async fn read_event(stream: RecvStream) -> io::Result<Vec<u8>> {
 /// budget among concurrent calls and tag chunks with IDs for reassembly.
 /// Cancellation can leave a truncated stream. FIN is not an application ACK.
 pub async fn send_chunk(conn: &Connection, data: &[u8], bytes_per_second: u32) -> io::Result<()> {
+    send_chunk_with_budget(conn, data, bytes_per_second, None).await
+}
+
+pub(crate) async fn send_chunk_with_budget(
+    conn: &Connection, data: &[u8], bytes_per_second: u32, budget: Option<&ChunkScheduler>,
+) -> io::Result<()> {
     validate(data.len(), MAX_CHUNK_BYTES, io::ErrorKind::InvalidInput)?;
     if bytes_per_second == 0 {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "zero rate"));
     }
+    let _permit = match budget {
+        Some(shared) => Some(shared.acquire().await?),
+        None => None,
+    };
     let (mut stream, _reply) = conn.open_bi().await.map_err(io::Error::other)?;
     send_header(&mut stream, data.len(), -1).await?;
     // Aim for ~10 ms of payload per write and cap the size of a single burst.
     // Charging against cumulative bytes avoids rounding drift on slow timers.
-    let block = (bytes_per_second as usize / 100).clamp(1, 16 * 1024);
+    let mut block = (bytes_per_second as usize / 100).clamp(1, 16 * 1024);
+    if let Some(shared) = budget { block = block.min(shared.quantum()); }
     let start = Instant::now();
     let mut scheduled = 0_u64;
     for part in data.chunks(block) {
         scheduled += part.len() as u64;
         let nanos = (scheduled * 1_000_000_000).div_ceil(u64::from(bytes_per_second));
         sleep_until(start + Duration::from_nanos(nanos)).await;
+        if let Some(shared) = budget { shared.pace(part.len()).await; }
         stream.write_all(part).await.map_err(io::Error::other)?;
     }
     stream.finish().map_err(io::Error::other)
