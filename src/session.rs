@@ -14,6 +14,26 @@ use crate::quic;
 pub const MAX_SNAPSHOT_BYTES: usize = 1024;
 const STATE: u8 = 1;
 const EVENT_QUEUE: usize = 128;
+
+/// Local receive limits. These do not change the wire protocol.
+#[derive(Clone, Copy, Debug)]
+pub struct SessionConfig {
+    /// Concurrent QUIC event readers, from 1 through 128.
+    pub event_readers: usize,
+    /// Deadline for a complete accepted event, including its FIN.
+    /// Applies to QUIC event streams, not the ordered KCP lane.
+    pub event_read_timeout: Duration,
+}
+
+impl Default for SessionConfig {
+    fn default() -> Self {
+        Self {
+            event_readers: 16,
+            event_read_timeout: Duration::from_secs(5),
+        }
+    }
+}
+
 #[cfg(feature = "kcp")]
 const KCP: u8 = 2;
 
@@ -74,6 +94,21 @@ impl Session {
     /// The first unidirectional stream in each direction is reserved for a
     /// version, mode and conversation check. No other protocol may use conn.
     pub async fn open(conn: Connection, mode: Mode) -> io::Result<Self> {
+        Self::open_with_config(conn, mode, SessionConfig::default()).await
+    }
+
+    /// Open with bounded parallel QUIC reads. Malformed or timed-out event
+    /// streams fail the session; a reliable event is never silently skipped.
+    pub async fn open_with_config(
+        conn: Connection,
+        mode: Mode,
+        config: SessionConfig,
+    ) -> io::Result<Self> {
+        if !(1..=EVENT_QUEUE).contains(&config.event_readers)
+            || config.event_read_timeout.is_zero()
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         let hello = mode.hello();
         let exchange = async {
             if conn.max_datagram_size().unwrap_or_default() < 1101 {
@@ -110,7 +145,7 @@ impl Session {
         match mode {
             Mode::Quic => {
                 drivers.spawn(async move {
-                    if let Err(error) = drive_quic(&peer, state_tx, event_tx).await {
+                    if let Err(error) = drive_quic(&peer, state_tx, event_tx, config).await {
                         let _ = reason.set(error);
                         peer.close(2u32.into(), b"PeachNet stream or datagram error");
                     }
@@ -251,12 +286,31 @@ fn receive_state(tx: &Snapshots, packet: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-async fn drive_quic(conn: &Connection, states: Snapshots, events: Events) -> io::Result<()> {
-    // Keep the partially read reliable frame alive across every incoming snapshot.
+async fn drive_quic(
+    conn: &Connection,
+    states: Snapshots,
+    events: Events,
+    config: SessionConfig,
+) -> io::Result<()> {
+    // Each accepted stream owns its partially read frame until completion.
+    // Bound readers (including completed tasks) independently of the event queue.
     let reliable = async {
+        let mut readers = JoinSet::new();
         loop {
-            let event = quic::recv_event(conn).await?;
-            events.send(event).await.map_err(|_| disconnected())?;
+            tokio::select! {
+                stream = conn.accept_uni(), if readers.len() < config.event_readers => {
+                    let stream = stream.map_err(io::Error::other)?;
+                    readers.spawn(async move {
+                        timeout(config.event_read_timeout, quic::read_event(stream))
+                            .await
+                            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "event read deadline"))?
+                    });
+                }
+                result = readers.join_next(), if !readers.is_empty() => {
+                    let event = result.expect("reader exists").map_err(io::Error::other)??;
+                    events.send(event).await.map_err(|_| disconnected())?;
+                }
+            }
         }
     };
     let realtime = async {

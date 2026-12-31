@@ -63,6 +63,20 @@ def main():
         path = args.directory / f"probe-{platform}" / "arena.json"
         report = json.loads(path.read_text(encoding="utf-8"))
         replays.append(verify(report, platform.lower(), args.commit))
+        replication = json.loads((path.parent / "replication.json").read_text(encoding="utf-8"))
+        require(replication["schema"] == "peach-net.replication/1", "wrong replication schema")
+        require(replication["commit"] == args.commit and replication["os"] == platform.lower(), "wrong replication build")
+        require(replication["network"] == "impaired_loopback", "wrong replication network")
+        require([run["window"] for run in replication["runs"]] == [1, 16], "missing replication windows")
+        for run in replication["runs"]:
+            require(run["base_rtt_ms"] == 100 and run["loss_per_mille"] == 0, run)
+            require(run["entity_count"] == run["converged_entities"] == 128, run)
+            require(run["payload_bytes"] == 64 and run["batch_budget"] == 256, run)
+            require(run["batches"] == run["acknowledged"] == 43, run)
+            require(run["max_in_flight"] == run["window"] and run["elapsed_us"] > 0, run)
+        require(replication["runs"][0]["wire_payload_bytes"] == replication["runs"][1]["wire_payload_bytes"], "replication payload changed")
+        # Timing is evidence, not a platform-dependent pass/fail threshold.
+        print(platform, "replication window speedup:", round(replication["runs"][0]["elapsed_us"] / replication["runs"][1]["elapsed_us"], 2))
     for key, expected in replays[0].items():
         actual = replays[1][key]
         require(expected == actual, ("replay mismatch", key, expected, actual))

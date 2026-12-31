@@ -167,6 +167,10 @@ pub async fn send_event(conn: &Connection, data: &[u8]) -> io::Result<()> {
 /// complete out of order. Cancelling after acceptance discards that event.
 pub async fn recv_event(conn: &Connection) -> io::Result<Vec<u8>> {
     let stream = conn.accept_uni().await.map_err(io::Error::other)?;
+    read_event(stream).await
+}
+
+pub(crate) async fn read_event(stream: RecvStream) -> io::Result<Vec<u8>> {
     read_frame(stream, MAX_EVENT_BYTES).await
 }
 

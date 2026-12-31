@@ -43,6 +43,8 @@ async fn main() -> std::io::Result<()> {
 
 跨进程接入时，调用方先通过 Quinn 创建端点并验证证书，保留端点的生命周期，然后把专用的 `quinn::Connection` 交给 `Session::open`。连接须支持至少 1101 字节的 Datagram。启用实验通道时，两端把模式改为 `Mode::Kcp { conv: 42 }`。会话号只用来区分会话。
 
+默认模式同时读取最多 16 条 QUIC 事件流，一条未完整到达的事件不会挡住其他读取槽内的事件或快照。`Session::open_with_config` 接受 `SessionConfig`，可设置 1–128 个读取槽及非零读取超时，默认 5 秒。超时从接受流开始计算，覆盖长度头、正文与 FIN；坏帧或超时会关闭会话，并通过 `driver_error()` 保留本地原因。事件队列保持 128 条上限，消费不足时施加背压。所有槽都被慢流占用时，新流等待空槽或会话超时。该设置只改变 QUIC 事件读取，不改变 KCP 通道的有序语义。
+
 ## 输入预测、权威校正与历史查询
 
 客户端用 [Prediction](src/prediction.rs) 立即模拟输入。每个发送步用不同的快照步号重发尚未确认的连续输入，直到服务端返回累计确认。双方事先约定每条输入的固定字节数。每包用 8 字节存大端起始编号，余下 1016 字节优先装最早的输入。建议把窗口设置在一包可容纳的范围内。窗口满时暂停预测或重新同步，不能跳过缺号。一个方向的快照只有一个最新值，多类状态需要合包。
@@ -82,7 +84,10 @@ assert_eq!(client.pending().next(), Some((2, &2)));
 每个观察者保留一个 [Replicator](src/replication.rs) 和一个客户端 `Replica`。服务端传入有权限查看的候选实体和立方体范围 `Interest`。位置仅用来筛选，客户端需要的坐标要包含在实体内容中。`prepare` 产生一批新增、替换和删除，客户端 `apply` 成功后回传序号，服务端 `acknowledge` 才推进基线。离开范围或删除时发出删除记录。
 
 - 通过可靠事件发送。每批预算 19–1024 字节，含 8 字节批号，每项另有 8 字节实体编号与 2 字节长度，零长度表示删除。超出预算的大对象走区块接口。若业务层添加消息头，需相应减小预算。
-- 一次等待一批确认，丢失确认后原样重发。重连时两端保留同一份同步进度，或共同清空后从头开始。分区索引、每秒带宽分配和权限变化由接入方管理。大世界应先按区域筛选候选集，避免逐观察者遍历整个世界。
+- `Replicator::new` 与 `Replica::default` 保留一次等待一批确认的行为，`prepare` 在有待确认批次时返回最早一批原始字节。高延迟链路可在两端分别使用 `Replicator::with_window(budget, window)` 与 `Replica::with_window(window)`，窗口为 1–64 批；接收窗口须不小于发送窗口。
+- 窗口模式用 `prepare_next` 连续生成新批次，达到窗口上限或没有变化时返回 `None`，用 `in_flight()` 区分。差量相对于已排队状态生成，接收方缓存乱序批次，仅发布连续前缀并回传累计确认；同编号、不同内容的未发布批次会被拒绝。`acknowledge` 可一次释放多批，过期或超出已排队前缀的确认被忽略。
+- 丢失确认或重连后，使用 `pending()` 按原字节重发尚未确认的批次。`prepare_next` 自身不负责重发定时器；发送被取消或失败时也要保留这些待发字节。两端保留同一份同步进度，或共同清空后从头开始。窗口配置是本地配置，协议版本和批次字段保持不变。
+- 分区索引、每秒带宽分配和权限变化由接入方管理。大世界应先按区域筛选候选集，避免逐观察者遍历整个世界。权限或状态域重置时须清空双方同步上下文，避免继续重发旧批次。
 
 ### 重连后的命令去重
 
@@ -92,7 +97,11 @@ assert_eq!(client.pending().next(), Some((2, &2)));
 
 ## 怎样复现测量
 
-[GitHub Actions](https://github.com/VoxelSpring/PeachNet/actions/workflows/network.yml) 在 Windows 与 Linux 上分别运行默认模式、KCP 模式、Clippy 和优化版探针，并在独立任务中交叉检查 Android ARM64 库。Android 检查不含设备测试。云端产物 `probe-Windows` 和 `probe-Linux` 各含 `probe.json` 和 `arena.json`。仓库的 [Agent 开发入口](AGENTS.md) 列出了按提交检查和下载的步骤。
+[GitHub Actions](https://github.com/VoxelSpring/PeachNet/actions/workflows/network.yml) 在 Windows 与 Linux 上分别运行默认模式、KCP 模式、Clippy 和优化版探针，并在独立任务中交叉检查 Android ARM64 库。Android 检查不含设备测试。云端产物 `probe-Windows` 和 `probe-Linux` 各含 `probe.json`、`arena.json` 和 `replication.json`。仓库的 [Agent 开发入口](AGENTS.md) 列出了按提交检查和下载的步骤。
+
+### 实体同步窗口对照
+
+云端执行 `cargo run --locked --release --example replication`，在真实 QUIC 回环链路双向各加 50ms 延迟，比较窗口 1 与 16。两组都同步 128 个实体，每实体 64 字节，每批预算 256 字节，核对 43 批累计确认、完整实体内容、最大在途批数及载荷总量。`replication.json` 记录两组耗时；检查脚本不把依赖调度的耗时比值用作通过阈值。此测量不模拟丢包或公网；乱序、缺批、重连重发和错误确认另由[同步回归](tests/replication.rs)覆盖。
 
 ### 多连接权威模拟基准
 

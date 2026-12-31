@@ -1,6 +1,6 @@
 use std::{io, time::Duration};
 
-use peach_net::{CommandCursor, MAX_SNAPSHOT_BYTES, Mode, Outcome, Session, quic::localhost_pair};
+use peach_net::{CommandCursor, MAX_SNAPSHOT_BYTES, Mode, Outcome, Session, SessionConfig, quic::localhost_pair};
 use tokio::time::timeout;
 
 async fn exercise(mode: Mode) -> io::Result<()> {
@@ -85,5 +85,89 @@ async fn wrong_wire_version_rejected_before_delivering_any_messages() -> io::Res
     );
     sent?;
     assert_eq!(client.err().unwrap().kind(), io::ErrorKind::InvalidData);
+    Ok(())
+}
+
+#[tokio::test]
+async fn incomplete_event_body_and_fin_do_not_block_other_events_or_snapshots() -> io::Result<()> {
+    timeout(Duration::from_secs(10), async {
+        let pair = localhost_pair().await?;
+        let (client, server) = tokio::try_join!(
+            Session::open(pair.client.clone(), Mode::Quic),
+            Session::open(pair.server.clone(), Mode::Quic),
+        )?;
+        let mut slow = pair.client.open_uni().await.map_err(io::Error::other)?;
+        slow.write_all(&1u32.to_be_bytes()).await.map_err(io::Error::other)?;
+        client.send_snapshot(1, b"barrier")?;
+        server.recv_snapshot().await?;
+        for (tick, event) in [(2, b"first".as_slice()), (3, b"second".as_slice())] {
+            client.send_event(event).await?;
+            assert_eq!(timeout(Duration::from_secs(1), server.recv_event()).await.unwrap()?, event);
+            client.send_snapshot(tick, event)?;
+            assert_eq!(server.recv_snapshot().await?.data, event);
+            // After the first pass the body is complete, but FIN is still missing.
+            if tick == 2 {
+                slow.write_all(b"x").await.map_err(io::Error::other)?;
+            }
+        }
+        slow.finish().map_err(io::Error::other)?;
+        assert_eq!(server.recv_event().await?, b"x");
+        Ok(())
+    }).await.unwrap()
+}
+
+#[tokio::test]
+async fn reader_limit_backpressures_events_while_snapshots_keep_advancing() -> io::Result<()> {
+    timeout(Duration::from_secs(10), async {
+        let pair = localhost_pair().await?;
+        let config = SessionConfig { event_readers: 1, ..SessionConfig::default() };
+        let (client, server) = tokio::try_join!(
+            Session::open(pair.client.clone(), Mode::Quic),
+            Session::open_with_config(pair.server.clone(), Mode::Quic, config),
+        )?;
+        let mut slow = pair.client.open_uni().await.map_err(io::Error::other)?;
+        slow.write_all(&1u32.to_be_bytes()).await.map_err(io::Error::other)?;
+        client.send_snapshot(1, b"barrier")?;
+        server.recv_snapshot().await?;
+        client.send_event(b"queued").await?;
+        assert!(timeout(Duration::from_millis(100), server.recv_event()).await.is_err());
+        client.send_snapshot(2, b"fresh")?;
+        assert_eq!(server.recv_snapshot().await?.tick, 2);
+        slow.write_all(b"x").await.map_err(io::Error::other)?;
+        slow.finish().map_err(io::Error::other)?;
+        assert_eq!(server.recv_event().await?, b"x");
+        assert_eq!(server.recv_event().await?, b"queued");
+        Ok(())
+    }).await.unwrap()
+}
+
+#[tokio::test]
+async fn an_event_deadline_closes_the_session_with_a_local_reason() -> io::Result<()> {
+    for body in [b"".as_slice(), b"x".as_slice()] {
+        let pair = localhost_pair().await?;
+        let config = SessionConfig { event_read_timeout: Duration::from_millis(100), ..SessionConfig::default() };
+        let (_client, server) = tokio::try_join!(
+            Session::open(pair.client.clone(), Mode::Quic),
+            Session::open_with_config(pair.server.clone(), Mode::Quic, config),
+        )?;
+        let mut slow = pair.client.open_uni().await.map_err(io::Error::other)?;
+        slow.write_all(&1u32.to_be_bytes()).await.map_err(io::Error::other)?;
+        slow.write_all(body).await.map_err(io::Error::other)?;
+        assert!(timeout(Duration::from_secs(3), server.recv_event()).await.unwrap().is_err());
+        assert_eq!(server.driver_error().unwrap().kind(), io::ErrorKind::TimedOut);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn invalid_receive_limits_fail_before_the_handshake() -> io::Result<()> {
+    let pair = localhost_pair().await?;
+    for config in [
+        SessionConfig { event_readers: 0, ..SessionConfig::default() },
+        SessionConfig { event_readers: 129, ..SessionConfig::default() },
+        SessionConfig { event_read_timeout: Duration::ZERO, ..SessionConfig::default() },
+    ] {
+        assert_eq!(Session::open_with_config(pair.client.clone(), Mode::Quic, config).await.err().unwrap().kind(), io::ErrorKind::InvalidInput);
+    }
     Ok(())
 }

@@ -1,12 +1,16 @@
 //! Acknowledged entity changes for a single observer. Use a dedicated logical
 //! event channel and reset both ends together when replacing a world/baseline.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::quic::MAX_EVENT_BYTES;
 
 const HEADER: usize = 8;
 const ENTRY: usize = 8 + 2;
+/// Hard cap on outstanding batches and buffered out-of-order deltas.
+pub const MAX_REPLICATION_WINDOW: usize = 64;
+
+type Changes = BTreeMap<u64, Vec<u8>>;
 
 /// Coordinates are visibility metadata in game-defined units. Encode all
 /// replicated fields (including visible transforms) in the nonempty payload.
@@ -35,6 +39,7 @@ impl Interest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeltaError {
     InvalidBudget,
+    InvalidWindow,
     InvalidEntity(u64),
     SequenceExhausted,
     Malformed,
@@ -42,13 +47,38 @@ pub enum DeltaError {
 }
 
 /// Client view, also used as the server's last acknowledged baseline.
-#[derive(Default, Debug)]
+#[derive(Debug)]
 pub struct Replica {
     ack: u64,
     entities: BTreeMap<u64, Vec<u8>>,
+    window: usize,
+    buffered: BTreeMap<u64, Changes>,
+}
+
+impl Default for Replica {
+    fn default() -> Self {
+        Self {
+            ack: 0,
+            entities: BTreeMap::new(),
+            window: 1,
+            buffered: BTreeMap::new(),
+        }
+    }
 }
 
 impl Replica {
+    /// Buffer at most this many consecutive batches, publishing only a
+    /// contiguous prefix. Must match or exceed the sender's in-flight window.
+    pub fn with_window(window: usize) -> Result<Self, DeltaError> {
+        if !(1..=MAX_REPLICATION_WINDOW).contains(&window) {
+            return Err(DeltaError::InvalidWindow);
+        }
+        Ok(Self {
+            window,
+            ..Self::default()
+        })
+    }
+
     pub fn entities(&self) -> &BTreeMap<u64, Vec<u8>> {
         &self.entities
     }
@@ -70,7 +100,7 @@ impl Replica {
         if sequence <= self.ack {
             return Ok(self.ack);
         }
-        if sequence != self.ack + 1 {
+        if sequence - self.ack > self.window as u64 {
             return Err(DeltaError::Gap {
                 expected: self.ack + 1,
             });
@@ -84,43 +114,67 @@ impl Replica {
             let id = u64::from_be_bytes(header[..8].try_into().unwrap());
             let len = u16::from_be_bytes([header[8], header[9]]) as usize;
             let (data, tail) = rest.split_at_checked(len).ok_or(DeltaError::Malformed)?;
-            if changes.insert(id, data).is_some() {
+            if changes.insert(id, data.to_vec()).is_some() {
                 return Err(DeltaError::Malformed);
             }
             entries = tail;
         }
-        for (id, data) in changes {
-            if data.is_empty() {
-                self.entities.remove(&id);
-            } else {
-                self.entities.insert(id, data.to_vec());
+        if let Some(previous) = self.buffered.get(&sequence) {
+            if previous != &changes {
+                return Err(DeltaError::Malformed);
             }
+        } else {
+            self.buffered.insert(sequence, changes);
         }
-        self.ack = sequence;
-        Ok(sequence)
+        while let Some(next) = self.ack.checked_add(1) {
+            let Some(changes) = self.buffered.remove(&next) else { break };
+            for (id, data) in changes {
+                if data.is_empty() {
+                    self.entities.remove(&id);
+                } else {
+                    self.entities.insert(id, data);
+                }
+            }
+            self.ack = next;
+        }
+        Ok(self.ack)
     }
 }
 
-/// One in-flight reliable batch per observer. Later edits coalesce in the
-/// world while awaiting ACK. Use independent snapshots for high-rate poses.
+/// Bounded reliable batches per observer. The default preserves stop-and-wait
+/// behavior. Opt into pipelining with with_window and prepare_next.
+/// Use independent snapshots for high-rate poses.
 #[derive(Debug)]
 pub struct Replicator {
     budget: usize,
-    baseline: Replica,
-    pending: Option<Vec<u8>>,
+    projected: Replica,
+    committed: u64,
+    pending: VecDeque<Vec<u8>>,
+    window: usize,
     next_id: u64,
 }
 
 impl Replicator {
     /// Maximum total bytes per event, including IDs and field lengths.
     pub fn new(budget: usize) -> Result<Self, DeltaError> {
+        Self::with_window(budget, 1)
+    }
+
+    /// Pipeline at most window batches. Use Replica::with_window on the peer
+    /// and retransmit outstanding bytes unchanged after a lost ACK/reconnect.
+    pub fn with_window(budget: usize, window: usize) -> Result<Self, DeltaError> {
         if !(HEADER + ENTRY + 1..=MAX_EVENT_BYTES).contains(&budget) {
             return Err(DeltaError::InvalidBudget);
         }
+        if !(1..=MAX_REPLICATION_WINDOW).contains(&window) {
+            return Err(DeltaError::InvalidWindow);
+        }
         Ok(Self {
             budget,
-            baseline: Replica::default(),
-            pending: None,
+            projected: Replica::default(),
+            committed: 0,
+            pending: VecDeque::new(),
+            window,
             next_id: 0,
         })
     }
@@ -133,10 +187,24 @@ impl Replicator {
         world: &BTreeMap<u64, Entity>,
         view: Interest,
     ) -> Result<Option<&[u8]>, DeltaError> {
-        if self.pending.is_some() {
-            return Ok(self.pending.as_deref());
+        if !self.pending.is_empty() {
+            return Ok(self.pending.front().map(Vec::as_slice));
         }
-        let known = &self.baseline.entities;
+        self.prepare_next(world, view)
+    }
+
+    /// Encode a new batch against all already queued changes, not just the
+    /// acknowledged prefix. None means no changes or a full window. Use
+    /// in_flight() to distinguish them and pending() for frozen retries.
+    pub fn prepare_next(
+        &mut self,
+        world: &BTreeMap<u64, Entity>,
+        view: Interest,
+    ) -> Result<Option<&[u8]>, DeltaError> {
+        if self.pending.len() >= self.window {
+            return Ok(None);
+        }
+        let known = &self.projected.entities;
         let mut dirty = BTreeSet::new();
         for (&id, entity) in world {
             if !view.contains(entity.position) {
@@ -161,7 +229,7 @@ impl Replicator {
             return Ok(None);
         }
         let sequence = self
-            .baseline
+            .projected
             .ack
             .checked_add(1)
             .ok_or(DeltaError::SequenceExhausted)?;
@@ -183,22 +251,33 @@ impl Replicator {
             bytes.extend_from_slice(data);
             self.next_id = id.wrapping_add(1);
         }
-        self.pending = Some(bytes);
-        Ok(self.pending.as_deref())
+        self.projected.apply(&bytes).expect("internally encoded delta");
+        self.pending.push_back(bytes);
+        Ok(self.pending.back().map(Vec::as_slice))
     }
 
-    /// Only the exact outstanding sequence advances the baseline.
+    /// Frozen outstanding batches, oldest first. A cumulative ACK can cover
+    /// several batches, even when earlier individual ACKs were lost.
+    pub fn pending(&self) -> impl ExactSizeIterator<Item = &[u8]> {
+        self.pending.iter().map(Vec::as_slice)
+    }
+
+    pub fn in_flight(&self) -> usize {
+        self.pending.len()
+    }
+
+    pub fn acknowledged(&self) -> u64 {
+        self.committed
+    }
+
+    /// Accept a newer cumulative ACK only within the transmitted prefix.
     pub fn acknowledge(&mut self, sequence: u64) -> bool {
-        let Some(packet) = self.pending.as_ref() else {
-            return false;
-        };
-        if self.baseline.ack.checked_add(1) != Some(sequence) {
+        if sequence <= self.committed || sequence > self.projected.ack {
             return false;
         }
-        self.baseline
-            .apply(packet)
-            .expect("internally encoded delta");
-        self.pending = None;
+        let count = (sequence - self.committed) as usize;
+        self.pending.drain(..count);
+        self.committed = sequence;
         true
     }
 }

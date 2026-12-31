@@ -6,11 +6,11 @@
 
 | 任务 | 修改入口 | 首要证据 |
 | --- | --- | --- |
-| 握手、快照、事件、限速区块 | [Session](src/session.rs) 和 [QUIC](src/quic.rs) | [会话测试](tests/session.rs)、probe.json |
+| 握手、快照、事件、限速区块 | [Session](src/session.rs) 和 [QUIC](src/quic.rs) | [会话测试](tests/session.rs) 的慢流、读取上限与超时回归，probe.json |
 | KCP 定时器、重传 | [KcpLane](src/kcp_lane.rs) | [丢包回放](tests/replay.rs)、arena.json 的 impaired_loopback |
 | 移动校正、断线重连 | [客户端](src/prediction.rs) 和 [服务端](src/authority.rs) | [权威校正测试](tests/authority.rs)、[多连接模拟](examples/arena.rs) |
 | 历史场景查询 | [History](src/history.rs) | [目标与移动掩体测试](tests/authority.rs) |
-| 实体同步和建造 | [Replicator](src/replication.rs) 和 [CommandCursor](src/ordering.rs) | [同步测试](tests/replication.rs)、[双人争用测试](tests/sandbox.rs) |
+| 实体同步和建造 | [Replicator](src/replication.rs) 和 [CommandCursor](src/ordering.rs) | [同步测试](tests/replication.rs)、[双人争用测试](tests/sandbox.rs)、replication.json 窗口对照 |
 | 弱网复现 | [虚拟链路](src/simulation.rs) 和 [本机传输](src/quic/impaired.rs) | [虚拟回放](examples/arena/weak.rs)、[报告检查](tools/check_arena.py) |
 
 ## 一次改动如何验证

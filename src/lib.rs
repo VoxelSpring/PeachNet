@@ -16,4 +16,4 @@ pub mod simulation;
 
 pub use ordering::{CommandCursor, Outcome};
 pub use quinn;
-pub use session::{MAX_SNAPSHOT_BYTES, Mode, Session, Snapshot};
+pub use session::{MAX_SNAPSHOT_BYTES, Mode, Session, SessionConfig, Snapshot};
