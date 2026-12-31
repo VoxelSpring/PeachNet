@@ -104,8 +104,7 @@ impl Session {
         mode: Mode,
         config: SessionConfig,
     ) -> io::Result<Self> {
-        if !(1..=EVENT_QUEUE).contains(&config.event_readers)
-            || config.event_read_timeout.is_zero()
+        if !(1..=EVENT_QUEUE).contains(&config.event_readers) || config.event_read_timeout.is_zero()
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }

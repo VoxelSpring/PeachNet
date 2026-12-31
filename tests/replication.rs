@@ -117,10 +117,14 @@ fn pipelining_converges_in_fewer_ack_rounds_even_with_reverse_delivery() {
             while let Some(packet) = sender.prepare_next(&world, VIEW).unwrap() {
                 packets.push(packet.to_vec());
             }
-            if packets.is_empty() { break; }
+            if packets.is_empty() {
+                break;
+            }
             assert!(sender.in_flight() <= window);
             // A single simulated RTT delivers a whole window, newest first.
-            for packet in packets.iter().rev() { receiver.apply(packet).unwrap(); }
+            for packet in packets.iter().rev() {
+                receiver.apply(packet).unwrap();
+            }
             assert!(sender.acknowledge(receiver.ack()));
             assert_eq!(sender.in_flight(), 0);
             rounds += 1;
@@ -151,11 +155,15 @@ fn lost_batch_ack_and_reconnect_preserve_frozen_changes_and_deletions() {
     assert!(!sender.acknowledge(5));
     // After reconnecting, retained sender/receiver state resumes the gap.
     assert_eq!(sender.prepare(&world, VIEW).unwrap().unwrap(), first);
-    for packet in sender.pending() { receiver.apply(packet).unwrap(); }
+    for packet in sender.pending() {
+        receiver.apply(packet).unwrap();
+    }
     assert_eq!(receiver.ack(), 4);
     assert_eq!(receiver.entities(), &BTreeMap::from([(1, vec![9])]));
     // Drop that ACK, replay the entire window, and cumulatively acknowledge it.
-    for packet in sender.pending() { assert_eq!(receiver.apply(packet), Ok(4)); }
+    for packet in sender.pending() {
+        assert_eq!(receiver.apply(packet), Ok(4));
+    }
     assert!(sender.acknowledge(4));
     assert!(!sender.acknowledge(3));
     assert_eq!(sender.prepare_next(&world, VIEW), Ok(None));
@@ -165,8 +173,14 @@ fn lost_batch_ack_and_reconnect_preserve_frozen_changes_and_deletions() {
 fn out_of_order_buffers_validate_before_mutating_and_bound_the_gap() {
     use peach_net::replication::MAX_REPLICATION_WINDOW;
     for window in [0, MAX_REPLICATION_WINDOW + 1] {
-        assert!(matches!(Replica::with_window(window), Err(DeltaError::InvalidWindow)));
-        assert!(matches!(Replicator::with_window(19, window), Err(DeltaError::InvalidWindow)));
+        assert!(matches!(
+            Replica::with_window(window),
+            Err(DeltaError::InvalidWindow)
+        ));
+        assert!(matches!(
+            Replicator::with_window(19, window),
+            Err(DeltaError::InvalidWindow)
+        ));
     }
     let world = BTreeMap::from([(1, entity(0, 5)), (2, entity(0, 6)), (3, entity(0, 7))]);
     let mut sender = Replicator::with_window(19, 3).unwrap();
@@ -175,7 +189,10 @@ fn out_of_order_buffers_validate_before_mutating_and_bound_the_gap() {
     let second = sender.prepare_next(&world, VIEW).unwrap().unwrap().to_vec();
     let third = sender.prepare_next(&world, VIEW).unwrap().unwrap().to_vec();
     assert_eq!(receiver.apply(&third), Err(DeltaError::Gap { expected: 1 }));
-    assert_eq!(receiver.apply(&second[..second.len()-1]), Err(DeltaError::Malformed));
+    assert_eq!(
+        receiver.apply(&second[..second.len() - 1]),
+        Err(DeltaError::Malformed)
+    );
     assert_eq!(receiver.apply(&second), Ok(0));
     let mut altered = second.clone();
     *altered.last_mut().unwrap() = 8;

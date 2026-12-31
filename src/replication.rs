@@ -127,7 +127,9 @@ impl Replica {
             self.buffered.insert(sequence, changes);
         }
         while let Some(next) = self.ack.checked_add(1) {
-            let Some(changes) = self.buffered.remove(&next) else { break };
+            let Some(changes) = self.buffered.remove(&next) else {
+                break;
+            };
             for (id, data) in changes {
                 if data.is_empty() {
                     self.entities.remove(&id);
@@ -251,7 +253,9 @@ impl Replicator {
             bytes.extend_from_slice(data);
             self.next_id = id.wrapping_add(1);
         }
-        self.projected.apply(&bytes).expect("internally encoded delta");
+        self.projected
+            .apply(&bytes)
+            .expect("internally encoded delta");
         self.pending.push_back(bytes);
         Ok(self.pending.back().map(Vec::as_slice))
     }
