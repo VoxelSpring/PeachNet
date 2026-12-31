@@ -1,13 +1,15 @@
 # PeachNet 开发入口
 
-这是独立的 Rust 网络库。PeachCore 和将来的 FPS、沙盒项目通过公开 API 接入。游戏规则放在游戏项目，演示规则放在示例和测试。先看 [README](README.md) 了解会话边界、检查命令和数据含义。
+这是供引擎和上层应用复用的独立 Rust 网络库。PeachCore 是引擎与编辑器，当前主工程尚未依赖或调用 PeachNet。通用传输、预测校正、历史查询和实体同步属于本库；具体业务规则由接入方提供。示例中的移动、建造和开火仅为验证载荷，不是游戏交付需求。先看 [README](README.md) 了解会话边界、检查命令和数据含义。
+
+本地可嵌套在 `PeachCore/PeachNet/`，仍保留独立 `.git`、远端和 Cargo 工作区，由父仓库本地忽略。父仓库查询不会自动覆盖此处；提交、推送和云端验证均在本仓库执行。
 
 | 任务 | 修改入口 | 首要证据 |
 | --- | --- | --- |
 | 握手、快照、事件、限速区块 | [Session](src/session.rs) 和 [QUIC](src/quic.rs) | [会话测试](tests/session.rs)、probe.json |
 | KCP 定时器、重传 | [KcpLane](src/kcp_lane.rs) | [丢包回放](tests/replay.rs)、arena.json 的 impaired_loopback |
-| 移动校正、断线重连 | [客户端](src/prediction.rs) 和 [服务端](src/authority.rs) | [权威校正测试](tests/authority.rs)、[多人样例](examples/arena.rs) |
-| 命中回溯 | [History](src/history.rs) | [目标与移动掩体测试](tests/authority.rs) |
+| 移动校正、断线重连 | [客户端](src/prediction.rs) 和 [服务端](src/authority.rs) | [权威校正测试](tests/authority.rs)、[多连接模拟](examples/arena.rs) |
+| 历史场景查询 | [History](src/history.rs) | [目标与移动掩体测试](tests/authority.rs) |
 | 实体同步和建造 | [Replicator](src/replication.rs) 和 [CommandCursor](src/ordering.rs) | [同步测试](tests/replication.rs)、[双人争用测试](tests/sandbox.rs) |
 | 弱网复现 | [虚拟链路](src/simulation.rs) 和 [本机传输](src/quic/impaired.rs) | [虚拟回放](examples/arena/weak.rs)、[报告检查](tools/check_arena.py) |
 
